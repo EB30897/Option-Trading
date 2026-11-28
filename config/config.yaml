@@ -1,0 +1,154 @@
+# =====================================================================================
+# Options Committee configuration
+# Everything tunable lives here. API keys are NEVER stored in this file: each adapter
+# reads the env var named by its *_env setting.
+# =====================================================================================
+
+mode: paper            # "live" is refused unless OPTIONS_COMMITTEE_ALLOW_LIVE is set
+
+watchlist:             # liquid S&P 100 / Nasdaq-100 leaders
+  - AAPL
+  - MSFT
+  - NVDA
+  - AMZN
+  - GOOGL
+  - META
+  - AVGO
+  - TSLA
+  - JPM
+  - LLY
+
+risk_free_rate: 0.040  # continuous; replace with live T-bill yield if you have a feed
+vix_symbol: VIX
+
+providers:
+  market_data: synthetic     # synthetic | tradier
+  fundamentals: synthetic    # synthetic | finnhub
+  news: synthetic            # synthetic | finnhub
+  broker: paper              # paper (local simulator) | alpaca_paper | tradier_sandbox
+  synthetic_seed: 7
+  tradier:
+    base_url: https://sandbox.tradier.com/v1         # https://api.tradier.com/v1 for production data
+    stream_base_url: https://api.tradier.com/v1      # streaming sessions require a brokerage token
+    ws_url: wss://ws.tradier.com/v1/markets/events
+    api_key_env: TRADIER_API_KEY
+    account_id_env: TRADIER_ACCOUNT_ID
+  finnhub:
+    base_url: https://finnhub.io/api/v1
+    api_key_env: FINNHUB_API_KEY
+  alpaca:
+    base_url: https://paper-api.alpaca.markets       # paper endpoint only
+    key_id_env: ALPACA_API_KEY_ID
+    secret_env: ALPACA_API_SECRET_KEY
+
+# Macro events the sentiment agent checks against each candidate's holding window.
+# Example dates - verify against the official FOMC / BLS calendars before relying on them.
+macro_calendar:
+  - {name: "FOMC rate decision", kind: FOMC, scheduled_at: "2026-12-09T19:00:00Z"}
+  - {name: "CPI (Nov)",          kind: CPI,  scheduled_at: "2026-12-10T13:30:00Z"}
+  - {name: "Nonfarm payrolls",   kind: NFP,  scheduled_at: "2026-12-04T13:30:00Z"}
+  - {name: "FOMC rate decision", kind: FOMC, scheduled_at: "2027-01-27T19:00:00Z"}
+
+runtime:
+  max_parallel_tickers: 5
+  agent_timeout_s: 30
+  account_equity_fallback: 100000
+
+fundamental:
+  eps_growth_anchors: [-0.10, 0.30]       # [score 0, score 100]
+  revenue_growth_anchors: [-0.05, 0.25]
+  fcf_yield_anchors: [0.0, 0.06]
+  debt_to_equity_anchors: [2.5, 0.0]      # lower leverage scores higher
+  forward_pe_anchors: [60.0, 12.0]        # cheaper scores higher
+  sub_score_weights:
+    eps_growth: 0.25
+    revenue_growth: 0.20
+    fcf_yield: 0.20
+    leverage: 0.15
+    valuation: 0.20
+  peg_undervalued_below: 1.0
+  peg_overvalued_above: 2.5
+
+sentiment:
+  lookback_hours: 72
+  half_life_hours: 12            # headline weight halves every 12h
+  min_actionable_freshness: 0.25 # below this the agent reports stale=True
+  macro_window_days: 2           # flag macro events within N days
+  source_weights:
+    default: 1.0
+    sec: 1.2
+    reuters: 1.1
+    bloomberg: 1.1
+    benzinga: 0.9
+    seekingalpha: 0.7
+
+quant:
+  dte_min: 14
+  dte_max: 60
+  target_dte: 35
+  liquidity:
+    max_spread_pct: 0.05         # reject if (ask-bid)/mid > 5%
+    min_open_interest: 500
+    min_volume: 100
+  long_leg_delta: [0.35, 0.65]
+  credit_short_leg_delta: [0.15, 0.35]
+  spread_width_pct: [0.025, 0.05] # vertical width as % of spot
+  slippage_frac_of_half_spread: 0.5
+  hv_window: 30
+  forecast_hv_weight: 0.5        # forecast vol = w*HV30 + (1-w)*ATM IV
+  min_pop_forecast: 0.30
+  min_ev_to_risk: 0.0
+  max_candidates_per_ticker: 5
+  use_american_fdm: true
+  iv_history_min_obs: 60         # below this, IV rank uses an HV-based proxy
+
+risk:
+  sizing: kelly                  # kelly | fixed_fractional
+  kelly_fraction: 0.25           # quarter-Kelly
+  max_risk_per_trade_pct: 0.02   # hard cap: 2% of equity at risk per trade
+  max_net_delta_pct_equity: 0.50
+  max_daily_theta_pct_equity: 0.002
+  max_vega_pct_equity: 0.01
+  max_daily_drawdown_pct: 0.03   # circuit breaker
+  vix_halt_level: 30.0           # circuit breaker
+  max_open_positions: 5
+  max_positions_per_ticker: 1
+  max_contracts_per_trade: 20
+  earnings_policy: avoid         # avoid | spreads_only | allow  (when earnings fall before expiry)
+  macro_event_size_haircut: 0.5
+  exits:
+    debit_stop_loss_pct: 0.50    # exit debit trades after losing 50% of premium
+    debit_take_profit_pct: 1.00  # ... or gaining 100%
+    credit_take_profit_pct: 0.50 # buy back credit spreads at 50% of max profit
+    credit_stop_loss_multiple: 2.0
+
+scoring:
+  weights:                       # all factors in [-1, +1], aligned to trade direction
+    fundamental: 0.20
+    sentiment: 0.25
+    quant_edge: 0.35
+    volatility: 0.20
+  ev_to_risk_scale: 0.15         # tanh(EV/risk / scale)
+  min_composite: 0.15
+  max_trades_per_day: 2
+  conflict:
+    disagreement_threshold: 0.35 # |fund - news| gap that counts as a conflict
+    min_signal: 0.10             # ...and both sides must be at least this strong
+    disagreement_penalty: 0.15
+    breaking_news_impact: 0.75   # fresh high-impact news overrides fundamentals
+    breaking_news_min_freshness: 0.6
+
+llm:
+  enabled: false                 # true => Claude classifies headlines (needs ANTHROPIC_API_KEY)
+  model: claude-opus-5-5
+  effort: low
+  max_headlines: 25
+  timeout_s: 60
+
+storage:
+  sqlite_path: data/audit.db
+
+live:
+  reevaluate_every_s: 300
+  reprice_trigger_pct: 0.01      # re-run a ticker early if spot moves >1%
+  monitor_every_s: 30            # check open positions against stops/targets

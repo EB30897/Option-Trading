@@ -1,0 +1,241 @@
+"""Typed configuration loaded from ``config.yaml``. Secrets come only from env vars."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from core.schemas import MacroEventKind
+
+
+class _Cfg(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# ---- providers ------------------------------------------------------------------------
+
+
+class TradierCfg(_Cfg):
+    base_url: str = "https://sandbox.tradier.com/v1"
+    stream_base_url: str = "https://sandbox.tradier.com/v1"
+    ws_url: str = "wss://ws.tradier.com/v1/markets/events"
+    api_key_env: str = "TRADIER_API_KEY"
+    account_id_env: str = "TRADIER_ACCOUNT_ID"
+
+    def api_key(self) -> str:
+        return _require_env(self.api_key_env)
+
+
+class FinnhubCfg(_Cfg):
+    base_url: str = "https://finnhub.io/api/v1"
+    api_key_env: str = "FINNHUB_API_KEY"
+
+    def api_key(self) -> str:
+        return _require_env(self.api_key_env)
+
+
+class AlpacaCfg(_Cfg):
+    base_url: str = "https://paper-api.alpaca.markets"
+    key_id_env: str = "ALPACA_API_KEY_ID"
+    secret_env: str = "ALPACA_API_SECRET_KEY"
+
+
+class ProvidersCfg(_Cfg):
+    market_data: Literal["synthetic", "tradier"] = "synthetic"
+    fundamentals: Literal["synthetic", "finnhub"] = "synthetic"
+    news: Literal["synthetic", "finnhub"] = "synthetic"
+    broker: Literal["paper", "alpaca_paper", "tradier_sandbox"] = "paper"
+    synthetic_seed: int = 7
+    tradier: TradierCfg = TradierCfg()
+    finnhub: FinnhubCfg = FinnhubCfg()
+    alpaca: AlpacaCfg = AlpacaCfg()
+
+
+class MacroEventCfg(_Cfg):
+    name: str
+    kind: MacroEventKind
+    scheduled_at: datetime
+    importance: Literal["low", "medium", "high"] = "high"
+
+
+# ---- agents ---------------------------------------------------------------------------
+
+
+class FundamentalCfg(_Cfg):
+    # Piecewise-linear scoring anchors: value at which a metric scores 0 and 100.
+    eps_growth_anchors: tuple[float, float] = (-0.10, 0.30)
+    revenue_growth_anchors: tuple[float, float] = (-0.05, 0.25)
+    fcf_yield_anchors: tuple[float, float] = (0.0, 0.06)
+    debt_to_equity_anchors: tuple[float, float] = (2.5, 0.0)  # lower is better
+    forward_pe_anchors: tuple[float, float] = (60.0, 12.0)  # lower is better
+    sub_score_weights: dict[str, float] = {
+        "eps_growth": 0.25,
+        "revenue_growth": 0.20,
+        "fcf_yield": 0.20,
+        "leverage": 0.15,
+        "valuation": 0.20,
+    }
+    peg_undervalued_below: float = 1.0
+    peg_overvalued_above: float = 2.5
+
+
+class SentimentCfg(_Cfg):
+    lookback_hours: float = 72.0
+    half_life_hours: float = 12.0
+    min_actionable_freshness: float = 0.25
+    macro_window_days: int = 2
+    source_weights: dict[str, float] = {"default": 1.0}
+
+
+class LiquidityCfg(_Cfg):
+    max_spread_pct: float = 0.05
+    min_open_interest: int = 500
+    min_volume: int = 100
+
+
+class QuantCfg(_Cfg):
+    dte_min: int = 14
+    dte_max: int = 60
+    target_dte: int = 35
+    liquidity: LiquidityCfg = LiquidityCfg()
+    long_leg_delta: tuple[float, float] = (0.35, 0.65)
+    credit_short_leg_delta: tuple[float, float] = (0.15, 0.35)
+    spread_width_pct: list[float] = [0.025, 0.05]
+    slippage_frac_of_half_spread: float = 0.5
+    hv_window: int = 30
+    forecast_hv_weight: float = Field(0.5, ge=0.0, le=1.0)
+    min_pop_forecast: float = 0.30
+    min_ev_to_risk: float = 0.0
+    max_candidates_per_ticker: int = 5
+    use_american_fdm: bool = True
+    iv_history_min_obs: int = 60
+
+
+class ExitCfg(_Cfg):
+    debit_stop_loss_pct: float = 0.50
+    debit_take_profit_pct: float = 1.00
+    credit_take_profit_pct: float = 0.50
+    credit_stop_loss_multiple: float = 2.0
+
+
+class RiskCfg(_Cfg):
+    max_risk_per_trade_pct: float = Field(0.02, gt=0, le=0.05)
+    kelly_fraction: float = Field(0.25, gt=0, le=1.0)
+    sizing: Literal["kelly", "fixed_fractional"] = "kelly"
+    max_net_delta_pct_equity: float = 0.50
+    max_daily_theta_pct_equity: float = 0.002
+    max_vega_pct_equity: float = 0.01
+    max_daily_drawdown_pct: float = 0.03
+    vix_halt_level: float = 30.0
+    max_open_positions: int = 5
+    max_positions_per_ticker: int = 1
+    max_contracts_per_trade: int = 20
+    earnings_policy: Literal["avoid", "spreads_only", "allow"] = "avoid"
+    macro_event_size_haircut: float = Field(0.5, ge=0.0, le=1.0)
+    exits: ExitCfg = ExitCfg()
+
+
+class ConflictCfg(_Cfg):
+    disagreement_threshold: float = 0.35
+    min_signal: float = 0.10  # both signals must be at least this strong to "disagree"
+    disagreement_penalty: float = 0.15
+    breaking_news_impact: float = 0.75
+    breaking_news_min_freshness: float = 0.6
+
+
+class ScoringCfg(_Cfg):
+    weights: dict[str, float] = {
+        "fundamental": 0.20,
+        "sentiment": 0.25,
+        "quant_edge": 0.35,
+        "volatility": 0.20,
+    }
+    ev_to_risk_scale: float = 0.15
+    min_composite: float = 0.15
+    max_trades_per_day: int = 2
+    conflict: ConflictCfg = ConflictCfg()
+
+    @model_validator(mode="after")
+    def _weights(self) -> "ScoringCfg":
+        required = {"fundamental", "sentiment", "quant_edge", "volatility"}
+        if set(self.weights) != required:
+            raise ValueError(f"scoring.weights must define exactly {sorted(required)}")
+        if any(w < 0 for w in self.weights.values()) or sum(self.weights.values()) <= 0:
+            raise ValueError("scoring.weights must be non-negative and not all zero")
+        return self
+
+
+class LLMCfg(_Cfg):
+    enabled: bool = False
+    model: str = "claude-opus-5-5"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    max_headlines: int = 25
+    timeout_s: float = 60.0
+
+
+class StorageCfg(_Cfg):
+    sqlite_path: Path = Path("data/audit.db")
+
+
+class LiveCfg(_Cfg):
+    reevaluate_every_s: float = 300.0
+    reprice_trigger_pct: float = 0.01
+    monitor_every_s: float = 30.0
+
+
+class RuntimeCfg(_Cfg):
+    max_parallel_tickers: int = 5
+    agent_timeout_s: float = 30.0
+    account_equity_fallback: float = 100_000.0
+
+
+class Settings(_Cfg):
+    mode: Literal["paper", "live"] = "paper"
+    watchlist: list[str]
+    risk_free_rate: float = 0.04
+    vix_symbol: str = "VIX"
+    providers: ProvidersCfg = ProvidersCfg()
+    macro_calendar: list[MacroEventCfg] = []
+    runtime: RuntimeCfg = RuntimeCfg()
+    fundamental: FundamentalCfg = FundamentalCfg()
+    sentiment: SentimentCfg = SentimentCfg()
+    quant: QuantCfg = QuantCfg()
+    risk: RiskCfg = RiskCfg()
+    scoring: ScoringCfg = ScoringCfg()
+    llm: LLMCfg = LLMCfg()
+    storage: StorageCfg = StorageCfg()
+    live: LiveCfg = LiveCfg()
+
+    @model_validator(mode="after")
+    def _guard_live(self) -> "Settings":
+        # Live trading needs BOTH the yaml switch and an explicit env-var acknowledgement.
+        if self.mode == "live" and os.environ.get("OPTIONS_COMMITTEE_ALLOW_LIVE") != "I_UNDERSTAND_THE_RISK":
+            raise ValueError(
+                "mode=live refused: set OPTIONS_COMMITTEE_ALLOW_LIVE=I_UNDERSTAND_THE_RISK to override. "
+                "Paper trading is the default."
+            )
+        self.watchlist = [t.upper().strip() for t in self.watchlist]
+        return self
+
+
+def _require_env(name: str) -> str:
+    val = os.environ.get(name)
+    if not val:
+        raise RuntimeError(f"environment variable {name} is not set")
+    return val
+
+
+def load_settings(path: str | Path = "config/config.yaml") -> Settings:
+    path = Path(path)
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    settings = Settings.model_validate(raw)
+    # Relative storage paths are anchored at the project root (parent of config/).
+    if not settings.storage.sqlite_path.is_absolute():
+        settings.storage.sqlite_path = path.resolve().parent.parent / settings.storage.sqlite_path
+    return settings
