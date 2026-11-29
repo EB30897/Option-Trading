@@ -13,6 +13,10 @@ highest-conviction trades on liquid large-cap names.
 > were written to the vendors' documented APIs but have **not** been run against live
 > accounts. Test each one with 1-lot paper orders before you trust it.
 
+> **Default mode is now stocks** (`asset_class: stocks`): long-only shares in a cash account,
+> no margin, no options. See section 18. Pass `--asset-class options` (or set it in
+> `config.yaml`) for the original options committee.
+
 ---
 
 ## 1. Architecture
@@ -485,6 +489,9 @@ falls back to checking positions every `live.monitor_every_s` seconds.
 
 ## 17. Known limitations / next steps
 
+* **Stock mode has no demonstrated edge.** On real S&P 500 history it lagged buy & hold in
+  every rule variant tried (section 18).
+
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own
   audit trail before trusting any EV. Walk-forward options are *modelled*, so it validates the
@@ -503,3 +510,85 @@ falls back to checking positions every `live.monitor_every_s` seconds.
 * Exits act on streamed quotes but are still day-limit orders. There's no repricing loop for an
   exit that doesn't fill (the snapshot pass retries after expiry), and no handling for halts or
   early assignment.
+
+---
+
+## 18. Stock mode (default)
+
+Built for a plain cash brokerage account: **buys only, no short selling, no margin, no options.**
+
+```bash
+python main.py --no-submit                     # stock plan only
+```
+
+```bash
+python main.py                                 # plan + simulated paper buys/sells (data/stock_ledger.json)
+```
+
+```bash
+python main.py --live                          # re-evaluate and watch stops (Ctrl-C to stop)
+```
+
+```bash
+python -m equity.backtest --spx                # rules vs buy & hold on real S&P 500 closes (FRED)
+```
+
+**The agents.** Fundamentals, News/Sentiment and Filings are the same agents as options mode.
+The options quant is replaced by a **price-trend agent**
+(`equity/agent.py`, `quant/equity_signals.py`). It requires:
+* close above the 200-day average and the 50-day above the 200-day;
+* positive 12-1 month momentum (the last month is skipped).
+
+From Wilder's 14-day ATR it sets:
+* a stop-loss at 2.5 ATR below entry;
+* a profit target at 3R;
+* a trailing stop at 3 ATR below the highest close, which only ever moves up.
+
+**The chief and the risk manager.**
+* Composite score weights: 45% trend, 20% fundamentals, 20% news, 15% volatility.
+* The risk manager (`equity/risk.py`) vetoes a buy when:
+  * the stock is already held;
+  * the 8-position limit is reached;
+  * earnings are within 5 days (or the date is unknown);
+  * there is a red-flag 8-K. An amber 8-K halves the size instead.
+* It halts all new buys when VIX ≥ 35 or the day's drawdown limit is hit.
+
+**Sizing (cash only).** The share count is the smallest of these limits:
+* the stop distance risks 1% of equity;
+* the position is at most 20% of equity;
+* the cost fits in cash after a 5% reserve.
+
+The paper broker rejects a buy instead of borrowing, and never chases the price above the limit.
+Exits fire on:
+* the stop or trailing stop;
+* the target;
+* a 60-day time stop.
+
+All of these numbers are in `config.yaml` under `stocks:`.
+
+**Backtest (`equity/backtest.py`).**
+* No look-ahead: signals use closes up to day *t*, and entries fill at the *t+1* open.
+* A gap through a stop exits at the open.
+* It uses the same sizing and exit code as live trading.
+* It is compared against equal-weight buy & hold.
+
+Results on **real S&P 500 closes, Nov 2017 – Nov 2026** ($10k start):
+
+| Variant | CAGR | Sharpe | Max DD | Trades |
+|---|---|---|---|---|
+| Default (2.5 ATR stop, 3 ATR trail, 3R target, 60-day time stop) | +1.8% | 0.31 | −11.2% | 137 |
+| Wider stops (5 / 6 ATR, 3R target) | +1.1% | 0.34 | −7.2% | – |
+| No profit target | +2.8% | 0.45 | −10.6% | – |
+| Pure trend-following (5 / 6 ATR, no target, no time stop) | +1.0% | 0.36 | −8.5% | – |
+| **Buy & hold** | **+11.8%** | **0.68** | −33.9% | 1 |
+
+What the table shows:
+* Every variant lagged buy & hold, and also had a lower Sharpe.
+* The rules cut drawdowns, mostly because they were invested only about 40% of the time.
+
+Limits of this backtest:
+* The data is closes only (no intraday highs or lows), so stop exits are approximate.
+* It covers a single index, not a portfolio of stocks.
+* All four variants were tried on the same data.
+
+**Treat stock mode as a disciplined screener and risk-control layer, not a proven alpha source.**

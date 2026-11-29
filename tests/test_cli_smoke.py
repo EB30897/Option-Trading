@@ -42,7 +42,8 @@ def cfg(workdir: Path) -> list[str]:
 
 
 def test_main_plan_json(workdir: Path) -> None:
-    out = run(["main.py", *cfg(workdir), "--no-submit", "--json", "--tickers", "AAPL", "MSFT"], workdir).stdout
+    out = run(["main.py", *cfg(workdir), "--asset-class", "options", "--no-submit", "--json", "--tickers", "AAPL",
+               "MSFT"], workdir).stdout
     plan = json.loads(out)
     assert plan["mode"] == "paper" and plan["watchlist"] == ["AAPL", "MSFT"]
     assert (workdir / "data" / "audit.db").exists()
@@ -50,15 +51,38 @@ def test_main_plan_json(workdir: Path) -> None:
 
 def test_main_html_and_markdown_reports(workdir: Path) -> None:
     html, md = workdir / "site" / "index.html", workdir / "site" / "summary.md"
-    run(["main.py", *cfg(workdir), "--no-submit", "--tickers", "AAPL", "--html", str(html), "--markdown", str(md)],
-        workdir)
+    run(["main.py", *cfg(workdir), "--asset-class", "options", "--no-submit", "--tickers", "AAPL", "--html", str(html),
+         "--markdown", str(md)], workdir)
     assert html.read_text(encoding="utf-8").startswith("<!doctype html>")
     assert md.read_text(encoding="utf-8").startswith("## Daily trade plan")
 
 
 def test_main_paper_cycle_and_console_report(workdir: Path) -> None:
-    out = run(["main.py", *cfg(workdir), "--tickers", "JPM", "NVDA"], workdir).stdout
+    out = run(["main.py", *cfg(workdir), "--asset-class", "options", "--tickers", "JPM", "NVDA"], workdir).stdout
     assert "DAILY TRADE PLAN" in out and "mode=PAPER" in out
+
+
+def test_stock_mode_is_default_and_writes_reports(workdir: Path) -> None:
+    html, md = workdir / "site" / "stocks.html", workdir / "site" / "stocks.md"
+    out = run(["main.py", *cfg(workdir), "--no-submit", "--tickers", "AAPL", "MSFT", "JPM", "--html", str(html),
+               "--markdown", str(md)], workdir).stdout
+    assert "STOCK PLAN" in out and "long-only, cash account" in out
+    assert "Daily stock plan" in html.read_text(encoding="utf-8")
+    assert md.read_text(encoding="utf-8").startswith("## Daily stock plan")
+    plan = json.loads(run(["main.py", *cfg(workdir), "--no-submit", "--json", "--tickers", "AAPL"], workdir).stdout)
+    assert plan["watchlist"] == ["AAPL"] and all(e["order"] is None or e["order"]["side"] == "buy"
+                                                 for e in plan["entries"])
+
+
+def test_stock_paper_cycle_keeps_cash_non_negative(workdir: Path) -> None:
+    run(["main.py", *cfg(workdir), "--tickers", "AAPL", "MSFT", "JPM", "NVDA"], workdir)
+    ledger = json.loads((workdir / "data" / "stock_ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cash"] >= 0
+
+
+def test_stock_backtest_cli(workdir: Path) -> None:
+    proc = run(["-m", "equity.backtest", *cfg(workdir), "--tickers", "AAPL", "MSFT", "--days", "600"], workdir)
+    assert "buy & hold" in (proc.stdout + proc.stderr).lower()
 
 
 def test_backtest_walkforward(workdir: Path) -> None:

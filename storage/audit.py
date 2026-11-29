@@ -125,6 +125,29 @@ class AuditStore:
         if risk_rows:
             await self._exec("INSERT OR REPLACE INTO risk_decisions VALUES (?,?,?,?,?,?,?,?)", risk_rows)
 
+    async def record_equity_run(self, state: BaseModel, config: BaseModel) -> None:
+        """Stock-mode run: plan, account and every agent's output (same tables as options runs)."""
+        from core.equity_schemas import EquityState
+
+        assert isinstance(state, EquityState)
+        plan = state.plan
+        await self._exec("INSERT OR REPLACE INTO runs VALUES (?,?,?,?,?,?,?,?,?)",
+                         [(state.run_id, state.as_of.isoformat(), f"stocks-{plan.mode if plan else 'paper'}",
+                           ",".join(state.watchlist), state.vix, state.account.model_dump_json(), config.model_dump_json(),
+                           plan.model_dump_json() if plan else None, plan.no_trade_reason if plan else None)])
+        rows: list[tuple[object, ...]] = []
+        for ts in state.tickers.values():
+            for report in (ts.fundamental, ts.sentiment, ts.filings, ts.equity):
+                if report is not None:
+                    m = report.meta
+                    rows.append((state.run_id, m.agent, ts.ticker, m.status.value, m.latency_ms,
+                                 report.model_dump_json(), _now()))
+        if plan is not None:
+            rows.append((state.run_id, "equity_chief", None, "ok", None, plan.model_dump_json(), _now()))
+        if rows:
+            await self._exec("INSERT INTO agent_outputs (run_id, agent, ticker, status, latency_ms, payload, created_at) "
+                             "VALUES (?,?,?,?,?,?,?)", rows)
+
     async def record_order(self, run_id: str | None, req: OrderRequest | None, res: OrderResult) -> None:
         await self._exec(
             "INSERT OR REPLACE INTO orders VALUES (?,?,?,?,?,?,?)",

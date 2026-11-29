@@ -5,6 +5,35 @@
 # =====================================================================================
 
 mode: paper            # "live" is refused unless OPTIONS_COMMITTEE_ALLOW_LIVE is set
+asset_class: stocks    # stocks (long-only shares, cash account) | options
+
+# ---- Stock mode -----------------------------------------------------------------------
+stocks:
+  starting_cash: 10000           # paper account size (USD)
+  signals:                       # standard, pre-specified definitions (not tuned to data)
+    fast_ma: 50
+    slow_ma: 200
+    momentum_lookback: 252       # 12-month momentum...
+    momentum_skip: 21            # ...skipping the latest month
+    atr_period: 14
+  require_uptrend: true          # buy only above the 200-day average, with 50-day > 200-day
+  min_momentum: 0.0
+  weights: {fundamental: 0.20, sentiment: 0.20, trend: 0.45, volatility: 0.15}
+  min_composite: 0.10
+  risk:
+    risk_per_trade_pct: 0.01     # a stopped-out trade loses ~1% of the account
+    max_position_pct: 0.20       # no single stock above 20% of the account
+    cash_reserve_pct: 0.05       # cash account: never spend the last 5%, never borrow
+    max_positions: 8
+    max_trades_per_day: 3
+    stop_atr_multiple: 2.5       # initial stop = entry - 2.5 x ATR
+    take_profit_r: 3.0           # target = entry + 3 x the initial risk (null = trail only)
+    trailing_atr_multiple: 3.0   # stop rises to (highest close - 3 x ATR), never falls
+    max_hold_days: 60
+    avoid_earnings_days: 5
+    commission_per_order: 1.0    # check your broker's fee for US shares
+    limit_buffer_pct: 0.002
+    vix_halt_level: 35           # no new buys when VIX is above this (null disables)
 
 watchlist:             # liquid S&P 100 / Nasdaq-100 leaders
   - AAPL

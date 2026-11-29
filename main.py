@@ -391,8 +391,49 @@ def print_plan(state: CommitteeState) -> None:
     out.write("=" * 96 + "\n")
 
 
+def _write(path: Path | None, text: str) -> None:
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text, encoding="utf-8")
+        print(f"wrote {path}", file=sys.stderr)
+
+
+async def amain_stocks(args: argparse.Namespace, settings: Settings) -> int:
+    from equity.committee import EquityCommittee, build_stock_broker
+    from equity.report import print_equity_plan, render_equity_html, render_equity_markdown
+
+    feeds = build_feeds(settings)
+    audit = AuditStore(settings.storage.sqlite_path)
+    committee = EquityCommittee(settings, feeds, build_stock_broker(settings), audit)
+    try:
+        if args.live:
+            await committee.live(submit=not args.no_submit, on_plan=print_equity_plan)
+            return 0
+        state = await committee.run_cycle(submit=not args.no_submit, tickers=args.tickers)
+        if args.html:
+            _write(args.html, render_equity_html(state, settings))
+        if args.html_fragment:
+            _write(args.html_fragment, render_equity_html(state, settings, standalone=False))
+        if args.markdown:
+            _write(args.markdown, render_equity_markdown(state, settings))
+        if args.json:
+            assert state.plan is not None
+            print(state.plan.model_dump_json(indent=2))
+        else:
+            print_equity_plan(state)
+        return 0
+    finally:
+        await feeds.aclose()
+        await committee.aclose()
+        audit.close()
+
+
 async def amain(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
+    if getattr(args, "asset_class", None):
+        settings.asset_class = args.asset_class
+    if settings.asset_class == "stocks":
+        return await amain_stocks(args, settings)
     feeds = build_feeds(settings)
     audit = AuditStore(settings.storage.sqlite_path)
     quotes = chain_quote_source(feeds.market)
@@ -442,6 +483,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--markdown", type=Path, help="also write a Markdown summary of the run")
     p.add_argument("--html-fragment", type=Path,
                    help="also write the page without a document skeleton (for hosts like claude.ai artifacts)")
+    p.add_argument("--asset-class", choices=["stocks", "options"],
+                   help="override asset_class from the config (default: stocks)")
     p.add_argument("--log-level", default="WARNING")
     return p.parse_args(argv)
 

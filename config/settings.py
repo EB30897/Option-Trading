@@ -267,8 +267,44 @@ class RuntimeCfg(_Cfg):
     account_equity_fallback: float = 100_000.0
 
 
+class StockSignalCfg(_Cfg):
+    fast_ma: int = 50
+    slow_ma: int = 200
+    momentum_lookback: int = 252  # ~12 months
+    momentum_skip: int = 21  # skip the latest month (short-term reversal)
+    atr_period: int = 14
+
+
+class StockRiskCfg(_Cfg):
+    risk_per_trade_pct: float = Field(0.01, gt=0, le=0.03)  # equity lost if the initial stop is hit
+    max_position_pct: float = Field(0.20, gt=0, le=1.0)  # cap on one position's value
+    cash_reserve_pct: float = Field(0.05, ge=0, le=0.5)  # never deploy the last 5% of equity
+    max_positions: int = 8
+    max_trades_per_day: int = 3
+    stop_atr_multiple: float = 2.5
+    take_profit_r: float | None = 3.0  # target at entry + 3 x risk; None = trailing stop only
+    trailing_atr_multiple: float = 3.0  # stop ratchets up to highest close - 3 x ATR
+    max_hold_days: int = 60
+    avoid_earnings_days: int = 5  # no new entry when earnings are this close
+    commission_per_order: float = 1.0  # USD per order (check your broker's US-share fee)
+    limit_buffer_pct: float = 0.002  # buy limit = ask x (1 + buffer)
+    vix_halt_level: float | None = 35.0  # None disables the VIX circuit breaker for stocks
+
+
+class StocksCfg(_Cfg):
+    signals: StockSignalCfg = StockSignalCfg()
+    require_uptrend: bool = True  # only buy stocks above their 200-day average with 50 > 200
+    min_momentum: float = 0.0  # 12-1 month return must exceed this
+    weights: dict[str, float] = {"fundamental": 0.20, "sentiment": 0.20, "trend": 0.45, "volatility": 0.15}
+    min_composite: float = 0.10
+    risk: StockRiskCfg = StockRiskCfg()
+    starting_cash: float = 10_000.0  # paper account size
+
+
 class Settings(_Cfg):
     mode: Literal["paper", "live"] = "paper"
+    asset_class: Literal["stocks", "options"] = "stocks"
+    stocks: StocksCfg = StocksCfg()
     watchlist: list[str]
     risk_free_rate: float = 0.04
     vix_symbol: str = "VIX"
