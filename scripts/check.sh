@@ -39,10 +39,12 @@ fi
 if [[ $ALL_PY == 1 ]]; then
   for v in 3.11 3.12 3.13; do
     if command -v "python$v" >/dev/null; then
-      step "pytest on python$v (fresh venv, declared requirements only)"
+      step "mypy + pytest on python$v (fresh venv, declared requirements only)"
       tmp="$(mktemp -d)"
       "python$v" -m venv "$tmp/venv"
-      "$tmp/venv/bin/pip" install -q -r requirements.txt pytest
+      "$tmp/venv/bin/pip" install -q -r requirements.txt pytest mypy
+      # numpy's type stubs differ by version, and older Pythons resolve older numpy
+      "$tmp/venv/bin/python" -m mypy --exclude tests .
       "$tmp/venv/bin/python" -m pytest -q -p no:cacheprovider
       rm -rf "$tmp"
     fi

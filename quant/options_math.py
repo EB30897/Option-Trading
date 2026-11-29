@@ -353,7 +353,8 @@ def rolling_historical_volatility(
     if rets.size < window:
         return np.array([], dtype=float)
     view = np.lib.stride_tricks.sliding_window_view(rets, window)
-    return np.std(view, axis=1, ddof=1) * math.sqrt(periods_per_year)
+    out: NDArray[np.float64] = np.asarray(np.std(view, axis=1, ddof=1) * math.sqrt(periods_per_year), dtype=np.float64)
+    return out
 
 
 def iv_rank(current_iv: float, iv_history: Sequence[float] | NDArray[np.float64]) -> float:

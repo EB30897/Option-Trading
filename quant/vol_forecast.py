@@ -43,7 +43,8 @@ def daily_variance_proxy(bars: Sequence[Bar], estimator: Literal["close_to_close
     closes = np.array([b.close for b in bars], dtype=float)
     r = np.diff(np.log(closes))
     if estimator == "close_to_close":
-        return r**2
+        sq: NDArray[np.float64] = np.asarray(r**2, dtype=np.float64)
+        return sq
     o = np.array([b.open for b in bars[1:]], dtype=float)
     h = np.array([b.high for b in bars[1:]], dtype=float)
     lo = np.array([b.low for b in bars[1:]], dtype=float)
@@ -71,7 +72,7 @@ class HARForecaster:
         if rv.size < max(min_obs, 60):
             raise ValueError(f"HAR needs >= {max(min_obs, 60)} daily observations, got {rv.size}")
         X, y = _har_design(rv)
-        coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+        coef: NDArray[np.float64] = np.asarray(np.linalg.lstsq(X, y, rcond=None)[0], dtype=np.float64)
         return cls(coef=coef, history=rv.copy(), long_run=float(np.mean(rv)))
 
     def forecast(self, h_days: int) -> float:
