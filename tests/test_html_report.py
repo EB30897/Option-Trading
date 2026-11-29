@@ -62,6 +62,17 @@ def test_untrusted_text_is_escaped(run: tuple[CommitteeState, object]) -> None:
     assert "&lt;script&gt;" in page
 
 
+def test_fragment_mode_for_hosted_pages(run: tuple[CommitteeState, object]) -> None:
+    state, s = run
+    frag = render_html(state, s, standalone=False)  # type: ignore[arg-type]
+    assert frag.startswith("<title>Options Committee Daily Plan</title>")
+    assert "<html" not in frag and "<body" not in frag and "<!doctype" not in frag.lower()
+    assert 'name="claude:viewport-fit-sides"' in frag and "max(16px,env(safe-area-inset-left" in frag
+    assert ':root[data-theme="dark"]' in frag and ':root:not([data-theme="light"])' in frag
+    full = render_html(state, s)  # type: ignore[arg-type]
+    assert "<title>Options Committee Daily Plan</title>" in full  # same stable title, no date
+
+
 def test_markdown_summary(run: tuple[CommitteeState, object]) -> None:
     state, s = run
     md = render_markdown(state, s)  # type: ignore[arg-type]

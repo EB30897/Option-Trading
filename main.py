@@ -394,13 +394,17 @@ async def amain(args: argparse.Namespace) -> int:
             return 0
         await committee.monitor_positions()
         state = await committee.run_cycle(submit=not args.no_submit, tickers=args.tickers)
-        if args.html or args.markdown:
+        if args.html or args.markdown or args.html_fragment:
             from reporting.html_report import render_html, render_markdown
 
             if args.html:
                 Path(args.html).parent.mkdir(parents=True, exist_ok=True)
                 Path(args.html).write_text(render_html(state, settings), encoding="utf-8")
                 print(f"wrote {args.html}", file=sys.stderr)
+            if args.html_fragment:
+                Path(args.html_fragment).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.html_fragment).write_text(render_html(state, settings, standalone=False), encoding="utf-8")
+                print(f"wrote {args.html_fragment}", file=sys.stderr)
             if args.markdown:
                 Path(args.markdown).parent.mkdir(parents=True, exist_ok=True)
                 Path(args.markdown).write_text(render_markdown(state, settings), encoding="utf-8")
@@ -426,6 +430,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--json", action="store_true", help="print the TradePlan as JSON")
     p.add_argument("--html", type=Path, help="also write the run as a self-contained HTML page")
     p.add_argument("--markdown", type=Path, help="also write a Markdown summary of the run")
+    p.add_argument("--html-fragment", type=Path,
+                   help="also write the page without a document skeleton (for hosts like claude.ai artifacts)")
     p.add_argument("--log-level", default="WARNING")
     return p.parse_args(argv)
 
