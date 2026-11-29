@@ -48,3 +48,21 @@ def test_edgar_filings_and_structure() -> None:
             assert len(chunks) > 50
 
     asyncio.run(go())
+
+
+@pytest.mark.skipif(os.environ.get("REQUIRE_SEC_USER_AGENT") != "1",
+                    reason="set REQUIRE_SEC_USER_AGENT=1 to require a configured SEC identity (CI live job does)")
+def test_sec_user_agent_secret_is_configured_and_accepted() -> None:
+    from rag.edgar import user_agent_has_contact
+
+    ua = os.environ.get("SEC_USER_AGENT", "").strip()
+    assert ua, ("SEC_USER_AGENT is not set. In CI add a repository secret: Settings > Secrets and variables > "
+                "Actions > New repository secret, name SEC_USER_AGENT, value 'Your Name you@example.com'")
+    assert user_agent_has_contact(ua), "SEC_USER_AGENT has no contact email; SEC asks for 'Name email@domain'"
+
+    async def go() -> None:
+        async with EdgarClient() as edgar:
+            assert edgar.user_agent == ua
+            assert await edgar.cik("AAPL") == 320193  # SEC accepted this identity
+
+    asyncio.run(go())

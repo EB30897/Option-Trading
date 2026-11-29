@@ -14,7 +14,9 @@ Without it a generic tool name is sent, which SEC may throttle or block.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -89,10 +91,29 @@ class _RateLimiter:
             self._last = time.monotonic()
 
 
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+log = logging.getLogger("rag.edgar")
+
+
+def user_agent_has_contact(ua: str) -> bool:
+    """SEC fair-access policy asks for a contact email in the User-Agent."""
+    return bool(_CONTACT.search(ua))
+
+
+def resolve_user_agent(explicit: str | None = None) -> str:
+    """Explicit argument > SEC_USER_AGENT env var > generic tool name."""
+    return (explicit or os.environ.get("SEC_USER_AGENT", "").strip() or DEFAULT_UA)
+
+
 class EdgarClient:
-    def __init__(self, user_agent: str | None = None, per_second: float = 5.0, timeout: float = 60.0) -> None:
-        ua = user_agent or os.environ.get("SEC_USER_AGENT") or DEFAULT_UA
-        self._c = httpx.AsyncClient(headers={"User-Agent": ua, "Accept-Encoding": "gzip, deflate"}, timeout=timeout)
+    def __init__(self, user_agent: str | None = None, per_second: float = 5.0, timeout: float = 60.0,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.user_agent = resolve_user_agent(user_agent)
+        if not user_agent_has_contact(self.user_agent):
+            log.warning("SEC User-Agent has no contact email; set SEC_USER_AGENT=\"Your Name you@example.com\" "
+                        "(SEC may throttle or block undeclared tools)")
+        self._c = httpx.AsyncClient(headers={"User-Agent": self.user_agent, "Accept-Encoding": "gzip, deflate"},
+                                    timeout=timeout, transport=transport)
         self._rl = _RateLimiter(per_second)
         self._ciks: dict[str, int] | None = None
 

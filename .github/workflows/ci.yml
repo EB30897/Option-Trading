@@ -50,5 +50,6 @@ jobs:
       - name: Live integration tests
         env:
           RUN_NETWORK_TESTS: "1"
+          REQUIRE_SEC_USER_AGENT: "1"  # fail loudly until the repository secret is configured
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -m pytest -q -p no:cacheprovider -m network
