@@ -122,10 +122,13 @@ class SyntheticMarket(MarketDataProvider):
     # -- MarketDataProvider -------------------------------------------------------------
 
     async def get_quote(self, symbol: str) -> Quote:
-        if symbol == "VIX":  # index level, mean-reverting around its profile - not a GBM
-            r = _rng(self.seed, symbol, self._today.isoformat(), "vix")
-            s = round(float(_PROFILES["VIX"][0] * np.exp(r.normal(0, 0.12))), 2)
-            return Quote(symbol=symbol, last=s)
+        if symbol in ("VIX", "VIX3M"):  # index levels, mean-reverting - not a GBM
+            r = _rng(self.seed, "VIX", self._today.isoformat(), "vix")
+            vix = float(_PROFILES["VIX"][0] * np.exp(r.normal(0, 0.12)))
+            if symbol == "VIX":
+                return Quote(symbol=symbol, last=round(vix, 2))
+            # VIX3M usually sits above VIX (contango); occasionally below (backwardation)
+            return Quote(symbol=symbol, last=round(vix * float(np.exp(r.normal(0.07, 0.06))), 2))
         s = self._spot(symbol)
         return Quote(symbol=symbol, last=s, bid=round(s - 0.01, 2), ask=round(s + 0.01, 2))
 

@@ -12,6 +12,7 @@ from core.schemas import (
     AgentStatus,
     CandidateTrade,
     ExitRule,
+    FilingsReport,
     FundamentalReport,
     PortfolioGreeks,
     RiskCheck,
@@ -69,6 +70,8 @@ class RiskManagerAgent:
         fundamental: FundamentalReport | None,
         sentiment: SentimentReport | None,
         vol: VolatilityMetrics | None,
+        vix3m: float | None = None,
+        filings: FilingsReport | None = None,
     ) -> RiskDecision:
         t0 = time.perf_counter()
         cfg = self.settings.risk
@@ -98,6 +101,29 @@ class RiskManagerAgent:
             limit=cfg.earnings_policy, detail=f"expiry {cand.expiration}",
         ))
 
+        # Vol regime (research/FINDINGS.md section 3): no new short premium in backwardation.
+        rg = cfg.regime
+        if rg.block_short_premium_in_backwardation and cand.is_credit:
+            if vix is not None and vix3m:
+                ratio = vix / vix3m
+                checks.append(RiskCheck(name="vol_regime", passed=ratio <= rg.backwardation_threshold,
+                                        value=round(ratio, 4), limit=rg.backwardation_threshold,
+                                        detail="VIX/VIX3M > threshold = backwardation: no new short premium"))
+            else:
+                checks.append(RiskCheck(name="vol_regime", passed=True, value="n/a", limit=rg.backwardation_threshold,
+                                        detail="VIX3M unavailable: regime check skipped"))
+
+        # Material 8-K events (Filings agent). Red items veto; amber items cut size below.
+        fcfg = self.settings.filings
+        if fcfg.enabled:
+            if filings is None or filings.meta.status == AgentStatus.ERROR:
+                checks.append(RiskCheck(name="filings_red_flags", passed=not fcfg.fail_closed, value="unavailable",
+                                        detail="EDGAR check failed" + ("; fail-closed" if fcfg.fail_closed else "")))
+            else:
+                checks.append(RiskCheck(name="filings_red_flags", passed=not filings.red_flags,
+                                        value="; ".join(filings.red_flags) or "none", limit="no red 8-K items",
+                                        detail=f"last {filings.lookback_days} days"))
+
         max_loss_unit = cand.risk.max_loss
         checks.append(RiskCheck(name="defined_risk", passed=math.isfinite(max_loss_unit) and max_loss_unit > 0,
                                 value=max_loss_unit))
@@ -112,6 +138,9 @@ class RiskManagerAgent:
         if sentiment is not None and sentiment.macro_risk_flag:
             k_applied *= cfg.macro_event_size_haircut
             meta.reasoning.append(f"macro event imminent: size x{cfg.macro_event_size_haircut}")
+        if filings is not None and filings.amber_flags and fcfg.enabled:
+            k_applied *= fcfg.amber_size_haircut
+            meta.reasoning.append(f"amber 8-K items {filings.amber_flags}: size x{fcfg.amber_size_haircut}")
         budget = k_applied * equity
         contracts = int(budget // max_loss_unit) if max_loss_unit > 0 else 0
         contracts = min(contracts, cfg.max_contracts_per_trade)

@@ -113,6 +113,15 @@ class Committee:
             from llm.claude import HeadlineClassifier
 
             llm = HeadlineClassifier(settings.llm, cache=audit)
+        self.filings = None
+        self._edgar = None
+        if settings.filings.enabled:
+            from agents.filings import FilingsAgent, make_rag_briefer
+            from rag.edgar import EdgarClient
+
+            self._edgar = EdgarClient()
+            self.filings = FilingsAgent(settings, self._edgar,
+                                        make_rag_briefer(settings) if settings.filings.brief else None)
         self.fundamental = FundamentalAnalystAgent(settings, feeds.fundamentals)
         self.sentiment = NewsSentimentAgent(settings, feeds.news, feeds.macro, llm)
         self.quant = OptionsQuantAgent(settings, feeds.market, feeds.fundamentals, iv_store=audit)
@@ -122,21 +131,22 @@ class Committee:
 
     # ---- one committee cycle --------------------------------------------------------
 
-    async def _vix(self) -> float | None:
+    async def _index(self, symbol: str) -> float | None:
         try:
-            return (await self.feeds.market.get_quote(self.settings.vix_symbol)).last
-        except Exception as exc:  # noqa: BLE001 - risk agent fails closed on None
-            log.warning("VIX unavailable: %r", exc)
+            return (await self.feeds.market.get_quote(symbol)).last
+        except Exception as exc:  # noqa: BLE001 - risk agent fails closed on a missing VIX
+            log.warning("%s unavailable: %r", symbol, exc)
             return None
 
     async def analyze_ticker(self, state: CommitteeState, ticker: str, sem: asyncio.Semaphore) -> TickerState:
         async with sem:
-            fund, sent, quant = await asyncio.gather(
+            fund, sent, quant, filings = await asyncio.gather(
                 self.fundamental.run(state, ticker),
                 self.sentiment.run(state, ticker),
                 self.quant.run(state, ticker),
+                self.filings.run(state, ticker) if self.filings else asyncio.sleep(0, result=None),
             )
-        ts = TickerState(ticker=ticker, fundamental=fund, sentiment=sent, quant=quant)
+        ts = TickerState(ticker=ticker, fundamental=fund, sentiment=sent, quant=quant, filings=filings)
         if quant.spot:
             self.last_spot[ticker] = quant.spot
         return ts
@@ -149,9 +159,10 @@ class Committee:
 
     async def run_cycle(self, submit: bool, tickers: list[str] | None = None) -> CommitteeState:
         self.feeds.fundamentals.reset()
-        account, vix = await asyncio.gather(self.broker.get_account(), self._vix())
+        account, vix, vix3m = await asyncio.gather(self.broker.get_account(), self._index(self.settings.vix_symbol),
+                                                   self._index(self.settings.vix3m_symbol))
         watchlist = tickers or self.settings.watchlist
-        state = CommitteeState(watchlist=watchlist, vix=vix, account=account)
+        state = CommitteeState(watchlist=watchlist, vix=vix, vix3m=vix3m, account=account)
 
         sem = asyncio.Semaphore(self.settings.runtime.max_parallel_tickers)
         results = await asyncio.gather(*(self.analyze_ticker(state, t, sem) for t in watchlist))
@@ -226,6 +237,10 @@ class Committee:
         log.info("EXIT %s %s (%s): %s %s", pos.ticker, pos.strategy.value, reason, res.status.value, res.message)
         self._symbols_dirty.set()
         return res
+
+    async def aclose(self) -> None:
+        if self._edgar is not None:
+            await self._edgar.aclose()
 
     def stream_symbols(self) -> list[str]:
         live = self.broker.ledger.open_positions()
@@ -307,7 +322,8 @@ def print_plan(state: CommitteeState) -> None:
     out = sys.stdout
     out.write("\n" + "=" * 96 + "\n")
     out.write(f" DAILY TRADE PLAN  run {plan.run_id[:8]}  {plan.as_of:%Y-%m-%d %H:%M UTC}  mode={plan.mode.upper()}\n")
-    out.write(f" equity ${a.equity:,.0f}  drawdown {a.daily_drawdown_pct:.2%}  VIX {state.vix}  "
+    term = f"{state.vix / state.vix3m:.2f}" if state.vix and state.vix3m else "n/a"
+    out.write(f" equity ${a.equity:,.0f}  drawdown {a.daily_drawdown_pct:.2%}  VIX {state.vix}  VIX/VIX3M {term}  "
               f"candidates scored {plan.candidates_considered}\n")
     out.write("=" * 96 + "\n")
     out.write(f" {'ticker':<6} {'agent':<12} {'status':<9} summary\n")
@@ -320,6 +336,11 @@ def print_plan(state: CommitteeState) -> None:
             out.write(f" {'':<6} {'sentiment':<12} {s.meta.status.value:<9} signal {s.effective_signal:+.2f} "
                       f"(pol {s.polarity:+.2f}) catalyst {s.dominant_catalyst.value if s.dominant_catalyst else '-'}"
                       f"{' STALE' if s.stale else ''}{' MACRO' if s.macro_risk_flag else ''}\n")
+        fl = ts.filings
+        if fl:
+            flags = fl.red_flags + fl.amber_flags
+            out.write(f" {'':<6} {'filings':<12} {fl.meta.status.value:<9} {len(fl.events)} 8-Ks/{fl.lookback_days}d; "
+                      f"flags: {', '.join(flags) if flags else 'none'}\n")
         if q and q.vol:
             v = q.vol
             out.write(f" {'':<6} {'quant':<12} {q.meta.status.value:<9} spot {q.spot:.2f} IV {v.atm_iv:.1%} "
@@ -382,6 +403,7 @@ async def amain(args: argparse.Namespace) -> int:
     finally:
         await feeds.aclose()
         await broker.aclose()
+        await committee.aclose()
         audit.close()
 
 

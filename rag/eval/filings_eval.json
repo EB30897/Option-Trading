@@ -1,0 +1,124 @@
+[
+ {
+  "question": "Where is Apple's contract manufacturing done, and how concentrated is it?",
+  "ticker": "AAPL",
+  "section_contains": "Item 1A",
+  "text_contains": [
+   "outsourcing partners"
+  ]
+ },
+ {
+  "question": "Does Apple depend on sole suppliers for key components?",
+  "ticker": "AAPL",
+  "text_any": [
+   "single-source",
+   "only one source",
+   "limited number of"
+  ]
+ },
+ {
+  "question": "Which European competition rules is Apple under investigation for?",
+  "ticker": "AAPL",
+  "section_contains": "Legal Proceedings",
+  "text_contains": [
+   "Digital Markets Act"
+  ]
+ },
+ {
+  "question": "How much of its own stock did Apple buy back during the fiscal year?",
+  "ticker": "AAPL",
+  "text_contains": [
+   "repurchased $85.8 billion"
+  ]
+ },
+ {
+  "question": "What antitrust lawsuit did a video game company bring against Apple?",
+  "ticker": "AAPL",
+  "text_contains": [
+   "Epic Games"
+  ]
+ },
+ {
+  "question": "How does Apple manage cybersecurity threats?",
+  "ticker": "AAPL",
+  "section_contains": "Item 1C"
+ },
+ {
+  "question": "How could trade restrictions such as tariffs hurt Apple?",
+  "ticker": "AAPL",
+  "section_contains": "Item 1A",
+  "text_contains": [
+   "tariffs"
+  ]
+ },
+ {
+  "question": "What happens if NVIDIA breaches US trade restrictions on shipping chips abroad?",
+  "ticker": "NVDA",
+  "text_contains": [
+   "export control laws"
+  ]
+ },
+ {
+  "question": "Which countries is NVIDIA's component supply concentrated in?",
+  "ticker": "NVDA",
+  "text_contains": [
+   "Taiwan and South Korea"
+  ]
+ },
+ {
+  "question": "Why did NVIDIA's gross margin change versus last year?",
+  "ticker": "NVDA",
+  "text_contains": [
+   "Gross margin increased from a year ago"
+  ]
+ },
+ {
+  "question": "Who counts as an indirect customer for NVIDIA?",
+  "ticker": "NVDA",
+  "text_contains": [
+   "indirect customers include"
+  ]
+ },
+ {
+  "question": "What inventory charge did NVIDIA take on products for China?",
+  "ticker": "NVDA",
+  "text_contains": [
+   "H20 excess inventory"
+  ]
+ },
+ {
+  "question": "How does JPMorgan estimate potential losses from adverse market moves?",
+  "ticker": "JPM",
+  "text_contains": [
+   "value-at-risk"
+  ]
+ },
+ {
+  "question": "How does JPMorgan set aside money for lawsuits?",
+  "ticker": "JPM",
+  "text_contains": [
+   "litigation reserves"
+  ]
+ },
+ {
+  "question": "What is JPMorgan's common equity tier 1 ratio?",
+  "ticker": "JPM",
+  "text_contains": [
+   "CET1"
+  ]
+ },
+ {
+  "question": "How much did JPMorgan's net interest income grow?",
+  "ticker": "JPM",
+  "text_contains": [
+   "Net interest income"
+  ]
+ },
+ {
+  "question": "What dividend per share did JPMorgan declare?",
+  "ticker": "JPM",
+  "text_contains": [
+   "Cash dividends declared per share"
+  ]
+ }
+]

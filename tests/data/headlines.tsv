@@ -1,0 +1,66 @@
+# polarity	catalyst	headline   (polarity: 1 bullish, -1 bearish, 0 neutral)
+1	earnings	Acme beats fourth-quarter estimates as cloud revenue accelerates
+1	earnings	Acme tops Wall Street expectations on strong iPhone demand
+-1	earnings	Acme misses quarterly revenue estimates, shares slide after hours
+-1	earnings	Acme quarterly profit falls short of analyst forecasts
+1	earnings	Acme posts record quarterly revenue, profit beats consensus
+-1	earnings	Acme reports wider-than-expected loss as costs mount
+1	earnings	Acme Q3 earnings crush views on data center boom
+-1	earnings	Acme Q2 sales trail estimates amid weak consumer demand
+1	guidance	Acme raises full-year guidance on robust demand
+-1	guidance	Acme cuts full-year outlook citing slowing demand
+-1	guidance	Acme withdraws annual forecast amid tariff uncertainty
+1	guidance	Acme lifts revenue forecast after strong holiday season
+-1	guidance	Acme lowers profit guidance as input costs rise
+1	guidance	Acme reaffirms outlook, shares climb
+1	analyst_revision	Morgan Stanley upgrades Acme to Overweight, sees AI upside
+-1	analyst_revision	Goldman downgrades Acme to Sell on valuation concerns
+1	analyst_revision	Analyst raises Acme price target to $300
+-1	analyst_revision	Acme price target cut at JPMorgan on margin pressure
+1	analyst_revision	Bernstein initiates coverage of Acme with Outperform rating
+-1	analyst_revision	UBS downgrades Acme, citing weaker smartphone cycle
+-1	analyst_revision	Analyst slashes Acme target, warns of inventory glut
+0	analyst_revision	Barclays reiterates Hold rating on Acme
+1	m_and_a	Acme agrees to acquire rival Widget Co for $12 billion
+1	m_and_a	Acme shares jump on report of takeover bid
+-1	m_and_a	Regulators block Acme merger with Widget Co
+0	m_and_a	Acme completes acquisition of software startup
+-1	legal_regulatory	Acme faces antitrust lawsuit from DOJ
+-1	legal_regulatory	FTC opens probe into Acme advertising practices
+-1	legal_regulatory	Acme fined $500 million by EU regulators
+-1	legal_regulatory	Acme recalls 200,000 vehicles over safety concerns
+1	legal_regulatory	FDA approves Acme's new obesity drug
+1	legal_regulatory	Court rules in Acme's favor in patent dispute, shares rise
+-1	legal_regulatory	Acme hit with class action over data breach
+1	legal_regulatory	Acme wins dismissal of shareholder lawsuit
+1	product_launch	Acme unveils new AI chip to strong early demand
+0	product_launch	Acme launches redesigned website for customers
+1	product_launch	Acme rolls out new subscription tier, stock gains
+-1	product_launch	Acme delays launch of flagship headset to next year
+-1	product_launch	Acme scraps planned electric truck program
+1	capital_return	Acme announces $20 billion buyback and dividend increase
+-1	capital_return	Acme suspends dividend to preserve cash
+1	capital_return	Acme boosts quarterly dividend by 10%
+-1	management	Acme CEO resigns abruptly amid board dispute
+0	management	Acme names new chief marketing officer
+-1	management	Acme CFO steps down, shares fall
+0	management	Acme appoints new board member
+0	sec_filing	Acme files 10-Q with the SEC
+0	sec_filing	Acme files Form 4 for director share grant
+0	sec_filing	Acme submits proxy statement ahead of annual meeting
+-1	macro_shock	Acme shares tumble as new tariffs hit chip exports
+-1	macro_shock	Inflation surprise sends Acme and tech stocks lower in broad selloff
+0	other	Acme to present at upcoming investor conference
+0	other	Acme to host annual shareholder meeting next month
+1	other	Acme wins $3 billion Pentagon contract
+1	other	Acme signs multiyear partnership with Microsoft
+-1	other	Acme announces layoffs of 10% of workforce amid slowdown
+-1	other	Short seller targets Acme with fraud allegations
+-1	other	Acme stock plunges after outage disrupts services
+1	other	Acme stock soars to all-time high
+-1	other	Acme warns of supply chain headwinds
+1	earnings	Acme did not miss estimates despite tough quarter
+-1	other	Acme fails to win key government contract
+0	other	Acme schedules fourth-quarter earnings call
+-1	other	Acme struggles with disappointing sales in China
+1	other	Acme rebounds as investors cheer upbeat demand signals

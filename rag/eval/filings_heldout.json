@@ -1,0 +1,14 @@
+[
+  {"question": "Why did Apple's services revenue grow this year?", "ticker": "AAPL", "text_contains": ["Services net sales increased"]},
+  {"question": "How do exchange-rate swings affect Apple's results?", "ticker": "AAPL", "text_contains": ["foreign currency"]},
+  {"question": "How many people work at Apple?", "ticker": "AAPL", "text_contains": ["full-time equivalent employees"]},
+  {"question": "What is Apple's quarterly dividend?", "ticker": "AAPL", "text_contains": ["quarterly cash dividend was"]},
+  {"question": "Which product architecture drove NVIDIA's data center shipments?", "ticker": "NVDA", "text_contains": ["Blackwell"]},
+  {"question": "How many shares did NVIDIA buy back last quarter?", "ticker": "NVDA", "text_any": ["repurchased 94 million"]},
+  {"question": "Is NVIDIA facing a shareholder lawsuit?", "ticker": "NVDA", "text_contains": ["securities class action"]},
+  {"question": "How much revenue does NVIDIA make from China?", "ticker": "NVDA", "text_contains": ["China (including Hong Kong)"]},
+  {"question": "How much did JPMorgan provision for bad loans?", "ticker": "JPM", "text_contains": ["Provision for credit losses"]},
+  {"question": "What proposed capital rule changes could affect JPMorgan?", "ticker": "JPM", "text_contains": ["Basel III"]},
+  {"question": "What is JPMorgan's loan loss rate?", "ticker": "JPM", "text_contains": ["Net charge-off rate"]},
+  {"question": "What is JPMorgan's loans-to-deposits ratio?", "ticker": "JPM", "text_contains": ["Loans-to-deposits ratio"]}
+]

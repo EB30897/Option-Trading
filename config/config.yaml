@@ -20,6 +20,7 @@ watchlist:             # liquid S&P 100 / Nasdaq-100 leaders
 
 risk_free_rate: 0.040  # continuous; replace with live T-bill yield if you have a feed
 vix_symbol: VIX
+vix3m_symbol: VIX3M    # 3-month VIX, for the term-structure regime filter
 
 providers:
   market_data: synthetic     # synthetic | tradier
@@ -128,6 +129,9 @@ risk:
   max_contracts_per_trade: 20
   earnings_policy: avoid         # avoid | spreads_only | allow  (when earnings fall before expiry)
   macro_event_size_haircut: 0.5
+  regime:                        # evidence: research/FINDINGS.md section 3
+    block_short_premium_in_backwardation: true
+    backwardation_threshold: 1.0 # VIX / VIX3M above this -> no new credit spreads
   exits:
     debit_stop_loss_pct: 0.50    # exit debit trades after losing 50% of premium
     debit_take_profit_pct: 1.00  # ... or gaining 100%
@@ -178,6 +182,21 @@ llm:
   max_cost_usd_per_day: 5.0
   price_input_per_mtok: 4.0      # USD list price for the model above (used for the cost estimate)
   price_output_per_mtok: 20.0
+
+rag:
+  store_path: data/rag.db
+  embedder: hashing              # hashing (offline, lexical) | voyage (semantic; VOYAGE_API_KEY)
+  embed_model: null              # e.g. voyage-finance-2
+  llm: true                      # cited Claude answers when ANTHROPIC_API_KEY is set; else extractive
+  model: claude-opus-5-5
+  effort: medium
+
+filings:                         # Filings agent: SEC EDGAR 8-K item codes (free, no key)
+  enabled: true
+  lookback_days: 10
+  fail_closed: false             # true => veto everything if EDGAR is unreachable
+  amber_size_haircut: 0.5        # size multiplier for amber items (auditor change, impairment, ...)
+  brief: false                   # RAG brief of recent filings per ticker (uses the LLM)
 
 storage:
   sqlite_path: data/audit.db

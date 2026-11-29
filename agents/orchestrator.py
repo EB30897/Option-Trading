@@ -109,6 +109,10 @@ class ChiefOrchestratorAgent:
                 conflicts.append(f"earnings {fund.next_earnings_date} before expiry {cand.expiration}")
             if sent and sent.macro_risk_flag:
                 conflicts.append("high-impact macro event inside the next few sessions")
+            if ts.filings and ts.filings.red_flags:
+                conflicts.append(f"red 8-K items: {ts.filings.red_flags}")
+            elif ts.filings and ts.filings.amber_flags:
+                conflicts.append(f"amber 8-K items: {ts.filings.amber_flags}")
 
             total_w = sum(weights.values())
             composite = sum(factors[k] * weights[k] for k in factors) / total_w
@@ -178,7 +182,7 @@ class ChiefOrchestratorAgent:
                 continue
             ts = state.tickers[c.ticker]
             decision = self.risk.evaluate(c, shadow, state.vix, ts.fundamental, ts.sentiment,
-                                          ts.quant.vol if ts.quant else None)
+                                          ts.quant.vol if ts.quant else None, vix3m=state.vix3m, filings=ts.filings)
             decisions.append(decision)
             if decision.verdict is Verdict.VETOED:
                 plan.vetoed.append(decision)

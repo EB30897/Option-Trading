@@ -1,0 +1,8 @@
+[
+  {"question": "Does Acme depend on sole suppliers?", "ticker": "ACME", "section_contains": "Item 1A", "text_contains": ["single-source"]},
+  {"question": "Who assembles Acme's products?", "ticker": "ACME", "text_contains": ["contract manufacturer"]},
+  {"question": "Is Acme being sued by shareholders?", "ticker": "ACME", "section_contains": "Item 3", "text_contains": ["class action"]},
+  {"question": "How much stock did Acme buy back?", "ticker": "ACME", "text_contains": ["repurchased $350 million"]},
+  {"question": "Why did Globex restate its financial statements?", "ticker": "GLBX", "section_contains": "Item 4.02"},
+  {"question": "Did Globex's CFO leave?", "ticker": "GLBX", "section_contains": "Item 5.02"}
+]

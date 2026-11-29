@@ -7,7 +7,8 @@ highest-conviction trades on liquid large-cap names.
 > **Read this first.** This is research and paper-trading software. It ships with a
 > *synthetic* market so it runs offline. It includes a backtest/calibration harness
 > (section 6), but so far that harness has only been run on synthetic data, where it
-> finds the forecast does **not** beat market-implied probabilities. Model edge (EV) is
+> finds the forecast does **not** beat market-implied probabilities. The index-level research
+> (section 11) does use 10 years of real data. Model edge (EV) is
 > only as good as the volatility forecast behind it. The real vendor and broker adapters
 > were written to the vendors' documented APIs but have **not** been run against live
 > accounts. Test each one with 1-lot paper orders before you trust it.
@@ -94,8 +95,9 @@ options_committee/
 │   ├── sentiment.py         # Agent 2 (lexicon + optional, cost-capped LLM)
 │   ├── lexicon.py           # phrase-aware headline polarity + catalyst rules
 │   ├── quant_agent.py       # Agent 3
-│   ├── risk.py              # Agent 4 (veto, sizing, exits)
-│   └── orchestrator.py      # Agent 5 (scoring, conflicts, plan)
+│   ├── risk.py              # Agent 4 (veto, sizing, exits, vol-regime + filings checks)
+│   ├── orchestrator.py      # Agent 5 (scoring, conflicts, plan)
+│   └── filings.py           # Agent 6 (SEC 8-K item flags, optional cited RAG brief)
 ├── quant/
 │   ├── options_math.py      # BSM, Greeks, IV, CN-FDM American, CRR, HV, IVR, PoP, EV, Kelly
 │   ├── vol_forecast.py      # HAR-RV, GARCH(1,1), ensemble, shrinkage to IV
@@ -120,9 +122,28 @@ options_committee/
 │   ├── paper.py             # local simulator with a fill model (default)
 │   ├── remote.py            # Alpaca paper (mleg) / Tradier sandbox (multileg)
 │   └── exit_monitor.py      # tick-level exit rules with staleness + debounce
+├── research/
+│   ├── __main__.py          # `python -m research collect | report | status`
+│   ├── db.py                # research DB: series, bars, vol surface, headlines, events
+│   ├── collect.py           # daily surface snapshot (ATM, 25-delta skew, 30-day CM IV)
+│   ├── public_data.py       # FRED: VIX, VIX3M, S&P 500, T-bills
+│   ├── stats.py             # Newey-West, Holm, IC, forward/trailing realised vol
+│   ├── studies.py           # VRP, regime, timing, IV mean reversion, single-name studies
+│   └── FINDINGS.md          # generated report (real data)
+├── rag/
+│   ├── __main__.py          # `python -m rag ingest | ask | eval | reindex | stats`
+│   ├── edgar.py             # SEC EDGAR client + 8-K item taxonomy
+│   ├── chunking.py          # structure-aware (Part/Item/sub-heading) chunking
+│   ├── store.py             # SQLite FTS5 (BM25) + vector store
+│   ├── embed.py             # hashing (offline) / Voyage embeddings
+│   ├── query.py             # synonym expansion, optional Claude query rewriting
+│   ├── retrieve.py          # hybrid RRF retrieval, near-duplicate suppression
+│   ├── answer.py            # cited answers (search_result blocks), extractive fallback
+│   ├── evaluate.py          # recall@k / MRR per retrieval mode
+│   └── eval/                # dev + held-out question sets on real filings
 ├── llm/claude.py            # optional headline classifier: cache, batching, budget
 ├── storage/audit.py         # SQLite audit trail, IV history, outcomes, LLM cache/usage
-└── tests/                   # 70 tests incl. lexicon benchmark (tests/data/headlines.tsv)
+└── tests/                   # 97 tests incl. lexicon benchmark and fixture filings
 ```
 
 ## 3. Quick start
@@ -149,6 +170,18 @@ python -m backtest walkforward --tickers AAPL MSFT NVDA --days 600 --step 5 --to
 
 ```bash
 python -m backtest replay --scope approved   # once some audited candidates have expired
+```
+
+```bash
+python -m research collect --public --edgar && python -m research report --out research/FINDINGS.md
+```
+
+```bash
+python -m rag ingest --tickers AAPL NVDA JPM --limit 2
+```
+
+```bash
+python -m rag ask "What are Apple's main supply-chain risks?" --ticker AAPL --show-chunks
 ```
 
 ```bash
@@ -311,7 +344,97 @@ Example: why was a ticker vetoed?
 sqlite3 data/audit.db "SELECT ticker, veto_reasons, json_extract(payload,'$.meta.reasoning') FROM risk_decisions WHERE verdict='VETOED' ORDER BY rowid DESC LIMIT 5"
 ```
 
-## 11. Known limitations / next steps
+## 11. Research database and findings
+
+`python -m research` builds the dataset that edge research needs:
+* **Free public series**: VIX, VIX3M, S&P 500, T-bills from FRED.
+* **Your own daily vol-surface history per ticker**: ATM IV per expiry, 25-delta put/call IV, risk
+  reversal, butterfly, and a 30-day constant-maturity IV. This is normally paid data.
+* **Scored headlines, earnings dates, and SEC 8-K item codes.**
+
+Schedule `python -m research collect --market --public --edgar` once per trading day after the
+close, pointed at a real market-data provider. Synthetic collections are routed to
+`data/research_synthetic.db` automatically, so they never contaminate the real dataset.
+`python -m research report` regenerates [`research/FINDINGS.md`](research/FINDINGS.md).
+
+**What 10 years of real S&P 500 data say** (Dec 2016 to Oct 2026; Newey-West t-stats for the
+overlapping windows):
+
+1. **The variance risk premium is large and stable.** VIX exceeded subsequent 21-day realised vol
+   by 3.6 vol points on average, on 84% of days (t = 5.6), and the premium is nearly identical in
+   both halves of the sample. This is the edge the bot's credit spreads harvest.
+2. **It comes with a brutal tail.** 1st percentile −30 points, worst −72 (Feb 2020). Every timing
+   rule tested had the same worst trade, entered in calm contango just before COVID. Defined-risk
+   structures and the 2% cap, not timing, are the real protection.
+3. **Most intuitive conditioning does not survive scrutiny.** None of four pre-specified contrasts
+   (backwardation, VIX level, IV-RV gap) is significant after Holm correction.
+4. **One timing rule held up in both halves.** Standing aside from short vol when VIX > VIX3M
+   (backwardation) lifted the stylised Sharpe from 0.43 to 1.01 (0.18 → 0.78 and 1.42 → 1.73 by
+   half) and cut drawdown by a third, while staying in the market 92.5% of the time. The "IV rich
+   vs trailing RV" filter added nothing. **Acted on:** the Risk Manager now vetoes new credit
+   spreads when VIX/VIX3M > 1 (`risk.regime`).
+5. **High implied vol mean-reverts** (VIX since 1990). In the top fifth of its 1-year range VIX fell
+   2.4 points over the next month, 70% of the time (t = −7). This supports the existing
+   "high IV rank favours selling premium" factor.
+
+The caveats are in the report: these are index results; single-stock VRP is typically weaker and
+must be measured with the collector; the timing thresholds were chosen after an exploratory
+look, so they need confirming on unseen data.
+
+## 12. RAG over SEC filings
+
+`python -m rag` builds a retrieval-augmented question-answering system over filings:
+
+* **Ingest** (`rag/edgar.py`, `rag/chunking.py`). 10-K / 10-Q / 8-K primary documents come from
+  EDGAR. Chunking is **structure-aware**: chunks never cross a Part/Item boundary, and short
+  title-like lines become sub-section headings (important for "integrated" filers like JPM). Each
+  chunk is indexed with a contextual header such as
+  `AAPL 10-K filed 2026-11-03 > Part I > Item 1A. Risk Factors > Macroeconomic and Industry Risks`.
+* **Store** (`rag/store.py`): one SQLite file holding an FTS5 BM25 index and embeddings
+  (brute-force cosine; swap in FAISS/Chroma behind the same interface at scale).
+* **Retrieve** (`rag/retrieve.py`): BM25 + dense, fused with Reciprocal Rank Fusion over several
+  query variants. Near-duplicate passages repeated across successive filings are collapsed to the
+  newest copy, with a per-document cap.
+* **Vocabulary gap** (`rag/query.py`): a finance synonym expander ("buy back" → "repurchased"),
+  plus optional Claude rewriting of the question into filing language.
+* **Answer** (`rag/answer.py`): retrieved chunks go to Claude as `search_result` blocks with
+  citations enabled. Each claim comes back tied to the exact chunk and quote, and
+  `verify_citations` checks every quote mechanically. Without an API key, an extractive cited
+  answer is returned, which can't hallucinate.
+* **Embeddings**: the default `hashing` embedder is offline and *lexical*. For semantic matching
+  set `rag.embedder: voyage` (`voyage-finance-2`, needs `VOYAGE_API_KEY` and network access to
+  api.voyageai.com; not exercised here), then run `python -m rag reindex`.
+
+**Retrieval quality** on real AAPL / NVDA / JPM filings (17 recent filings, ~3,500 chunks).
+Questions were deliberately paraphrased away from the filings' wording:
+
+| set | config | BM25 R@5 | dense R@5 | hybrid R@5 | hybrid MRR |
+|---|---|---|---|---|---|
+| dev (17 q, used for tuning) | baseline | 0.59 | 0.53 | 0.59 | 0.48 |
+| dev | + de-dup + synonym expansion | 0.71 | 0.71 | 0.71 | 0.55 |
+| held-out (12 q, written after freezing) | baseline | 0.75 | 0.67 | 0.83 | 0.66 |
+| held-out | + de-dup + synonym expansion | 0.83 | 0.67 | **1.00** | 0.72 |
+
+Hybrid beats either ranker alone. The remaining dev misses are genuine vocabulary gaps that a
+semantic embedder or LLM rewriting should close. n is small: re-run `python -m rag eval` on your own
+questions.
+
+## 13. Filings agent (Agent 6)
+
+8-K item codes are a free, authoritative, structured event feed. Companies must file within four
+business days of a restatement, bankruptcy, delisting notice, auditor change and similar events,
+which are binary gap risks that no vol model prices. The Filings agent pulls each ticker's recent
+8-Ks (`filings.lookback_days`) and classifies items:
+* **red** items veto new trades: 1.03 bankruptcy, 1.05 material cyber incident, 2.04 accelerated
+  obligation, 3.01 delisting notice, 4.02 non-reliance on financials.
+* **amber** items cut size by `amber_size_haircut`: e.g. 4.01 auditor change, 2.06 impairment,
+  5.02 officer departure, 1.01 material agreement.
+
+`filings.brief: true` also attaches a cited RAG summary of recent filings to each report, for the
+audit trail. EDGAR asks automated clients to identify themselves: set
+`SEC_USER_AGENT="Your Name you@example.com"`.
+
+## 14. Known limitations / next steps
 
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own
@@ -322,6 +445,10 @@ sqlite3 data/audit.db "SELECT ticker, veto_reasons, json_extract(payload,'$.meta
   (stops/targets), which need an option-price path.
 * The vol forecasters are fitted per cycle on daily data. Intraday realised variance (5-min
   returns) would sharpen HAR noticeably if you have it.
+* The single-name research studies need weeks of daily collection on a **real** data feed before
+  they produce results. Index findings may not carry over to single stocks.
+* RAG retrieval was measured on 29 questions over 3 companies; the offline embedder is lexical.
+  The LLM answer and rewriting paths are tested only against a stubbed client here (no API key).
 * The paper fill model is a heuristic (no queue position, no partial fills). Remote fills are
   real, but their order-status/position field mappings haven't been run against live accounts.
 * Exits act on streamed quotes but are still day-limit orders. There's no repricing loop for an

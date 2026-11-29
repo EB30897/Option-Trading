@@ -225,6 +225,29 @@ class SentimentReport(Contract):
     stale: bool  # True => no headline fresh enough to act on
 
 
+# ---- Agent 6: Filings (SEC EDGAR) -------------------------------------------------------
+
+
+class FilingEvent(Contract):
+    form: str
+    filed: date
+    items: list[str]
+    descriptions: list[str]
+    severity: Literal["red", "amber", "info"]
+    url: str
+
+
+class FilingsReport(Contract):
+    meta: AgentMeta
+    ticker: str
+    lookback_days: int
+    events: list[FilingEvent]
+    red_flags: list[str]  # e.g. "4.02 Non-reliance on previously issued financial statements (2026-11-20)"
+    amber_flags: list[str]
+    brief: str | None = None  # optional RAG summary of recent filings, with [n] citations
+    brief_sources: list[str] = Field(default_factory=list)
+
+
 # ---- Agent 3: Options Quant -----------------------------------------------------------
 
 
@@ -517,6 +540,7 @@ class TickerState(Contract):
     fundamental: FundamentalReport | None = None
     sentiment: SentimentReport | None = None
     quant: QuantReport | None = None
+    filings: FilingsReport | None = None
     scored: list[ScoredCandidate] = Field(default_factory=list)
 
 
@@ -527,6 +551,7 @@ class CommitteeState(Contract):
     as_of: datetime = Field(default_factory=utcnow)
     watchlist: list[str]
     vix: float | None = None
+    vix3m: float | None = None
     account: AccountState
     tickers: dict[str, TickerState] = Field(default_factory=dict)
     risk_decisions: list[RiskDecision] = Field(default_factory=list)

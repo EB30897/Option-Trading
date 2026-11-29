@@ -161,6 +161,13 @@ class ExecutionCfg(_Cfg):
     reconcile: bool = True
 
 
+class RegimeCfg(_Cfg):
+    # From research/FINDINGS.md section 3: standing aside from short premium when VIX > VIX3M
+    # improved risk-adjusted short-vol returns in both halves of 2016-2026.
+    block_short_premium_in_backwardation: bool = True
+    backwardation_threshold: float = 1.0  # VIX / VIX3M above this = backwardation
+
+
 class RiskCfg(_Cfg):
     max_risk_per_trade_pct: float = Field(0.02, gt=0, le=0.05)
     kelly_fraction: float = Field(0.25, gt=0, le=1.0)
@@ -176,6 +183,7 @@ class RiskCfg(_Cfg):
     earnings_policy: Literal["avoid", "spreads_only", "allow"] = "avoid"
     macro_event_size_haircut: float = Field(0.5, ge=0.0, le=1.0)
     exits: ExitCfg = ExitCfg()
+    regime: RegimeCfg = RegimeCfg()
 
 
 class ConflictCfg(_Cfg):
@@ -226,6 +234,23 @@ class LLMCfg(_Cfg):
     price_output_per_mtok: float = 20.0
 
 
+class RagCfg(_Cfg):
+    store_path: Path = Path("data/rag.db")
+    embedder: Literal["hashing", "voyage"] = "hashing"
+    embed_model: str | None = None  # voyage model, e.g. voyage-finance-2
+    llm: bool = True  # use Claude for cited answers when ANTHROPIC_API_KEY is set
+    model: str = "claude-opus-5-5"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+
+
+class FilingsCfg(_Cfg):
+    enabled: bool = True
+    lookback_days: int = 10  # 8-K events this recent are considered "live"
+    fail_closed: bool = False  # True: veto when EDGAR can't be reached
+    amber_size_haircut: float = Field(0.5, ge=0.0, le=1.0)
+    brief: bool = False  # RAG-generated filing brief per candidate ticker (LLM cost)
+
+
 class StorageCfg(_Cfg):
     sqlite_path: Path = Path("data/audit.db")
 
@@ -247,6 +272,7 @@ class Settings(_Cfg):
     watchlist: list[str]
     risk_free_rate: float = 0.04
     vix_symbol: str = "VIX"
+    vix3m_symbol: str = "VIX3M"
     providers: ProvidersCfg = ProvidersCfg()
     macro_calendar: list[MacroEventCfg] = []
     runtime: RuntimeCfg = RuntimeCfg()
@@ -257,6 +283,8 @@ class Settings(_Cfg):
     scoring: ScoringCfg = ScoringCfg()
     llm: LLMCfg = LLMCfg()
     execution: ExecutionCfg = ExecutionCfg()
+    rag: RagCfg = RagCfg()
+    filings: FilingsCfg = FilingsCfg()
     storage: StorageCfg = StorageCfg()
     live: LiveCfg = LiveCfg()
 
@@ -285,6 +313,11 @@ def load_settings(path: str | Path = "config/config.yaml") -> Settings:
         raw = yaml.safe_load(fh) or {}
     settings = Settings.model_validate(raw)
     # Relative storage paths are anchored at the project root (parent of config/).
+    root = path.resolve().parent.parent
     if not settings.storage.sqlite_path.is_absolute():
-        settings.storage.sqlite_path = path.resolve().parent.parent / settings.storage.sqlite_path
+        settings.storage.sqlite_path = root / settings.storage.sqlite_path
+    if not settings.rag.store_path.is_absolute():
+        settings.rag.store_path = root / settings.rag.store_path
+    if os.environ.get("OPTIONS_COMMITTEE_OFFLINE") == "1":
+        settings.filings.enabled = False  # tests / air-gapped runs: no EDGAR calls
     return settings
