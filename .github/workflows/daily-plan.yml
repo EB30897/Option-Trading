@@ -1,0 +1,55 @@
+name: Daily plan
+
+# Runs the committee once per weekday after the US close and publishes the result
+# privately: a summary on the workflow run page, plus the full HTML report as a
+# downloadable artifact. Only people with access to this (private) repo can see either.
+on:
+  schedule:
+    - cron: "41 21 * * 1-5"  # 21:41 UTC, after the 16:00 ET close
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-plan
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Run the committee (plan only, no orders)
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          # Real data providers read these if you add them as repository secrets
+          # and switch providers in config/config.yaml.
+          TRADIER_API_KEY: ${{ secrets.TRADIER_API_KEY }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+        run: python main.py --no-submit --html site/index.html --markdown site/summary.md
+      - name: Publish summary to the run page
+        if: always()
+        run: |
+          if [ -f site/summary.md ]; then
+            cat site/summary.md >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Full report: download the **daily-plan** artifact below and open \`index.html\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was produced: see the job log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Attach full HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-plan
+          path: site/
+          if-no-files-found: warn
+          retention-days: 30

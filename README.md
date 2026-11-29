@@ -453,7 +453,22 @@ audit trail. EDGAR asks automated clients to identify themselves: set
 * Tests never call paid APIs: the Claude paths use stubbed clients, and the smoke tests strip
   `ANTHROPIC_API_KEY`.
 
-## 15. Known limitations / next steps
+## 15. Run reports and the daily plan
+
+* `python main.py --no-submit --html report.html` writes the run as a self-contained web page:
+  trades with legs, sizing, stops, targets and EV, what each agent saw per ticker, 8-K flags, vetoes
+  and committee notes. It works in light and dark mode and on phones, and loads nothing external.
+  `--markdown summary.md` writes a short summary.
+* **Daily plan workflow** (`.github/workflows/daily-plan.yml`): every weekday at 21:41 UTC (after
+  the US close), GitHub Actions runs the committee in plan-only mode. It puts the summary on the run's
+  page and attaches the full HTML report as a `daily-plan` artifact, kept 30 days. Open the repo's
+  **Actions** tab, choose **Daily plan**, then the latest run. Use **Run workflow** to trigger one now.
+* It stays private: only people with access to this repo can see the runs. GitHub Pages is not
+  used, because on private repos it either isn't available or publishes publicly.
+* Add `TRADIER_API_KEY` / `FINNHUB_API_KEY` as repository secrets and switch `providers` in
+  `config/config.yaml` to make the daily plan use real data.
+
+## 16. Known limitations / next steps
 
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own

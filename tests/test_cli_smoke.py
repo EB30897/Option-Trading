@@ -48,6 +48,14 @@ def test_main_plan_json(workdir: Path) -> None:
     assert (workdir / "data" / "audit.db").exists()
 
 
+def test_main_html_and_markdown_reports(workdir: Path) -> None:
+    html, md = workdir / "site" / "index.html", workdir / "site" / "summary.md"
+    run(["main.py", *cfg(workdir), "--no-submit", "--tickers", "AAPL", "--html", str(html), "--markdown", str(md)],
+        workdir)
+    assert html.read_text(encoding="utf-8").startswith("<!doctype html>")
+    assert md.read_text(encoding="utf-8").startswith("## Daily trade plan")
+
+
 def test_main_paper_cycle_and_console_report(workdir: Path) -> None:
     out = run(["main.py", *cfg(workdir), "--tickers", "JPM", "NVDA"], workdir).stdout
     assert "DAILY TRADE PLAN" in out and "mode=PAPER" in out

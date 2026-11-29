@@ -394,6 +394,16 @@ async def amain(args: argparse.Namespace) -> int:
             return 0
         await committee.monitor_positions()
         state = await committee.run_cycle(submit=not args.no_submit, tickers=args.tickers)
+        if args.html or args.markdown:
+            from reporting.html_report import render_html, render_markdown
+
+            if args.html:
+                Path(args.html).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.html).write_text(render_html(state, settings), encoding="utf-8")
+                print(f"wrote {args.html}", file=sys.stderr)
+            if args.markdown:
+                Path(args.markdown).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.markdown).write_text(render_markdown(state, settings), encoding="utf-8")
         if args.json:
             assert state.plan is not None
             print(state.plan.model_dump_json(indent=2))
@@ -414,6 +424,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-submit", action="store_true", help="build the plan but do not send orders")
     p.add_argument("--tickers", nargs="+", type=str.upper, help="override the configured watchlist")
     p.add_argument("--json", action="store_true", help="print the TradePlan as JSON")
+    p.add_argument("--html", type=Path, help="also write the run as a self-contained HTML page")
+    p.add_argument("--markdown", type=Path, help="also write a Markdown summary of the run")
     p.add_argument("--log-level", default="WARNING")
     return p.parse_args(argv)
 
