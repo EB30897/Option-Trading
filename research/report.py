@@ -25,7 +25,18 @@ def render(results: dict[str, dict[str, Any]], data_counts: dict[str, int]) -> s
         "Index results do not automatically carry over to single stocks.",
         "",
     ]
-    v = results.get("vrp")
+    missing = [k for k in ("vrp", "conditional_vrp", "short_vol_timing", "vix_mean_reversion")
+               if results.get(k, {}).get("status") == "insufficient_data"]
+    if missing:
+        L += ["## Index studies", "",
+              f"* insufficient data for {', '.join(missing)}: run `python -m research collect --public` first "
+              "(FRED VIX, VIX3M and S&P 500).", ""]
+
+    def ok(key: str) -> dict[str, Any] | None:
+        r = results.get(key)
+        return r if r and r.get("status") != "insufficient_data" else None
+
+    v = ok("vrp")
     if v:
         L += ["## 1. Variance risk premium (S&P 500)", "",
               f"{v['from']} to {v['to']}, n = {v['n']} days. VIX averaged **{v['mean_vix_pts']}** vs "
@@ -35,7 +46,7 @@ def render(results: dict[str, dict[str, Any]], data_counts: dict[str, int]) -> s
               f"Tail: 5th percentile {v['p5_vrp_pts']} pts, 1st percentile {v['p1_vrp_pts']} pts. Worst episodes "
               f"(pts): {v['worst_episodes_pts']}.", ""]
         L += _table(v["halves"], ["from", "to", "mean_vrp_pts", "hit_rate", "t_nw"]) + [""]
-    c = results.get("conditional_vrp")
+    c = ok("conditional_vrp")
     if c:
         L += ["## 2. Does the premium depend on the regime?", "", "**By VIX/VIX3M term structure**", ""]
         cols = ["bucket", "n", "mean_vrp_pts", "median_vrp_pts", "hit_rate", "p5_vrp_pts", "t_nw"]
@@ -44,7 +55,7 @@ def render(results: dict[str, dict[str, Any]], data_counts: dict[str, int]) -> s
         L += _table(c["by_gap_quintile"], cols) + ["", "**Pre-specified contrasts** (difference A minus B)", ""]
         rows = [{"contrast": k, **val} for k, val in c["contrasts"].items()]
         L += _table(rows, ["contrast", "n_a", "n_b", "diff_mean_vrp_pts", "diff_hit_rate", "t_nw", "p_holm"]) + [""]
-    t = results.get("short_vol_timing")
+    t = ok("short_vol_timing")
     if t:
         L += ["## 3. Timing a short-vol position (stylised)", "",
               "Short a 1-month variance swap struck at VIX, held to maturity; P&L per unit vega notional. "
@@ -60,7 +71,7 @@ def render(results: dict[str, dict[str, Any]], data_counts: dict[str, int]) -> s
                          "max_dd": r["full"].get("max_drawdown")})
         L += _table(rows, ["rule", "time_in_market", "sharpe_full", "sharpe_1st_half", "sharpe_2nd_half", "hit_rate",
                            "worst_trade", "max_dd"]) + [""]
-    m = results.get("vix_mean_reversion")
+    m = ok("vix_mean_reversion")
     if m:
         L += ["## 4. Does high implied vol mean-revert? (IV-rank factor)", "",
               f"VIX {m['from']} to {m['to']}: change over the next 21 days by VIX's percentile within its trailing year. "

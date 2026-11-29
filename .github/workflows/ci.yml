@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 22 * * 1-5"  # weekdays after the US close: live FRED / EDGAR checks
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    env:
+      OPTIONS_COMMITTEE_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt pytest mypy ruff
+      - name: Lint (ruff)
+        run: ruff check .
+      - name: Type check (mypy --strict)
+        run: mypy --exclude tests .
+      - name: Tests (unit + CLI smoke)
+        run: python -m pytest -q -p no:cacheprovider
+
+  network:
+    name: live data sources (FRED, SEC EDGAR)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt pytest
+      - name: Live integration tests
+        env:
+          RUN_NETWORK_TESTS: "1"
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -m pytest -q -p no:cacheprovider -m network

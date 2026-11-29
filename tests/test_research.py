@@ -93,6 +93,13 @@ def test_no_premium_is_not_significant(tmp_path: Path) -> None:
     assert abs(studies.vrp(_index_db(tmp_path, premium=0.0))["t_nw"]) < 3
 
 
+def test_index_studies_raise_lookup_error_on_empty_db(tmp_path: Path) -> None:
+    db = ResearchDB(tmp_path / "x.db")
+    for fn in studies.INDEX_STUDIES:
+        with pytest.raises(LookupError):
+            fn(db)
+
+
 def test_collected_studies_report_insufficient_data(tmp_path: Path) -> None:
     db = ResearchDB(tmp_path / "e.db")
     assert studies.iv_rank_reversion(db)["status"] == "insufficient_data"

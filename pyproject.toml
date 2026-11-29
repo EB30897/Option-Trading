@@ -15,11 +15,19 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["anthropic>=0.80"]
-dev = ["pytest>=8", "mypy>=1.10"]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.5"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = ["network: live calls to FRED / SEC EDGAR (opt-in: RUN_NETWORK_TESTS=1)"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["F", "E9"]  # pyflakes (unused/undefined names) + syntax errors
 
 [tool.mypy]
 python_version = "3.12"

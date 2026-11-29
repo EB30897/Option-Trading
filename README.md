@@ -143,7 +143,8 @@ options_committee/
 │   └── eval/                # dev + held-out question sets on real filings
 ├── llm/claude.py            # optional headline classifier: cache, batching, budget
 ├── storage/audit.py         # SQLite audit trail, IV history, outcomes, LLM cache/usage
-└── tests/                   # 97 tests incl. lexicon benchmark and fixture filings
+├── scripts/check.sh         # full verification (lint, types, tests, CLI smoke)
+└── tests/                   # 106 tests incl. CLI smoke, live-source checks, fixture filings
 ```
 
 ## 3. Quick start
@@ -185,7 +186,7 @@ python -m rag ask "What are Apple's main supply-chain risks?" --ticker AAPL --sh
 ```
 
 ```bash
-python -m pytest
+scripts/check.sh              # lint + strict mypy + unit tests + CLI smoke tests (add --network, --all-pythons)
 ```
 
 Useful flags: `--tickers AAPL NVDA`, `--json` (machine-readable `TradePlan`), `--log-level INFO`.
@@ -434,7 +435,25 @@ which are binary gap risks that no vol model prices. The Filings agent pulls eac
 audit trail. EDGAR asks automated clients to identify themselves: set
 `SEC_USER_AGENT="Your Name you@example.com"`.
 
-## 14. Known limitations / next steps
+## 14. Testing and CI
+
+* `scripts/check.sh` runs everything a change must pass:
+  - ruff;
+  - `mypy --strict`;
+  - the unit tests;
+  - **CLI smoke tests** (`tests/test_cli_smoke.py`), which run `main.py`, `python -m backtest`,
+    `python -m research` and `python -m rag` end to end in a throwaway directory, offline.
+* `--network` adds live checks against FRED and SEC EDGAR (`tests/test_network.py`). They catch
+  upstream format or policy changes.
+* `--all-pythons` repeats the suite on 3.11 / 3.12 / 3.13 in fresh virtualenvs that contain only the
+  declared requirements.
+* **GitHub Actions** (`.github/workflows/ci.yml`) runs the offline checks on 3.11–3.13 on every push
+  and pull request. It runs the live-source checks every weekday after the US close; add an
+  `SEC_USER_AGENT` repository secret for those.
+* Tests never call paid APIs: the Claude paths use stubbed clients, and the smoke tests strip
+  `ANTHROPIC_API_KEY`.
+
+## 15. Known limitations / next steps
 
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own

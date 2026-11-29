@@ -182,6 +182,8 @@ def short_vol_timing(db: ResearchDB, horizon: int = H) -> dict[str, Any]:
 
 def vix_mean_reversion(db: ResearchDB, horizon: int = H) -> dict[str, Any]:
     vix = db.series("VIXCLS") / 100
+    if len(vix) < 252 + horizon:
+        raise LookupError("not enough VIXCLS history: run `python -m research collect --public` first")
     df = pd.DataFrame({"vix": vix})
     df["pct_1y"] = df["vix"].rolling(252).apply(lambda w: (w[:-1] < w[-1]).mean() * 100, raw=True)
     df["fwd_change_pts"] = (df["vix"].shift(-horizon) - df["vix"]) * 100
