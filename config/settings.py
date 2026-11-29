@@ -111,6 +111,10 @@ class SmileCfg(_Cfg):
     enabled: bool = True
     min_points: int = 5
     fit_width_sd: float = 2.5
+    # Shape of the *forecast* (real-world) distribution. The market smile is risk-neutral
+    # and carries a skew premium; using its shape for the forecast made high-PoP credit
+    # spreads look safer than they were in walk-forward tests (see README section 6).
+    forecast_shape: Literal["flat", "market"] = "flat"
 
 
 class QuantCfg(_Cfg):

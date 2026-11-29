@@ -157,8 +157,10 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
             if smile is not None:
                 smiles[exp] = smile
                 mkt_dist = SmileTerminal(smile, spot, T, r, q)
-                # Same smile shape, level rescaled so its ATM vol equals the forecast.
-                fc_dist = SmileTerminal(smile, spot, T, r, q, vol_scale=fvol / smile.atm_vol)
+                if cfg.smile.forecast_shape == "market":
+                    # Same smile shape, level rescaled so its ATM vol equals the forecast.
+                    fc_dist = SmileTerminal(smile, spot, T, r, q, vol_scale=fvol / smile.atm_vol)
+                # else: forecast stays lognormal at fvol (set inside analyze_strategy)
             for s in build_structures(priced, spot, exp, cfg):
                 cand, reason = self._evaluate(ticker, s, spot, T, r, q, now, fvol, mkt_dist, fc_dist)
                 if cand is None:

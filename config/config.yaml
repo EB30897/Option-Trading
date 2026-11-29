@@ -106,6 +106,8 @@ quant:
     enabled: true                # PoP/EV/Kelly from the fitted smile, not a flat vol
     min_points: 5                # OTM quotes needed to fit; else flat-vol fallback
     fit_width_sd: 2.5            # fit only quotes within 2.5 ATM std-devs of the forward
+    forecast_shape: flat         # flat | market. Smile drives the MARKET-implied PoP; the forecast
+                                 # uses a lognormal at forecast vol (market shape = risk-neutral skew)
   min_pop_forecast: 0.30
   min_ev_to_risk: 0.0
   max_candidates_per_ticker: 5

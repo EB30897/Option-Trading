@@ -186,8 +186,8 @@ broker adapter.
 | Forecast vol | Horizon-specific: the average variance over each expiry's remaining trading days from HAR-RV (Garman–Klass daily variance) and GARCH(1,1), averaged in variance, then shrunk toward ATM IV (`quant.forecast.shrink_to_iv`, default 30%). Falls back to the HV/IV blend when history is short, and says so. This is the only "view" in the math. |
 | Smile | Implied variance quadratic in log-forward-moneyness, weighted LS on OTM quotes within ±2.5 ATM s.d.; flat extrapolation beyond. |
 | Breakevens, max P/L | Exact, because expiry P&L is piecewise linear in S. |
-| PoP | Exact probability of every profitable interval under the **smile-implied** distribution (Breeden–Litzenberger, monotone-enforced CDF). Market-implied PoP uses the market smile. Forecast PoP uses the same smile shape rescaled to the forecast ATM vol. Flat lognormal fallback if a chain is too sparse to fit; each candidate records `pop_model`. |
-| EV | E[payoff] per leg = Black-76 price at that strike's smile vol (forecast-scaled), discounted, minus entry cost **including modelled slippage**. At fair price under the market smile, EV ≈ 0 (tested). So any positive EV comes *only* from forecast vol ≠ IV, net of costs. |
+| PoP | Exact probability of every profitable interval. **Market-implied** PoP uses the smile-implied (risk-neutral) distribution (Breeden–Litzenberger, monotone-enforced CDF). **Forecast** PoP uses a lognormal at the horizon forecast vol by default (`smile.forecast_shape: flat`). Borrowing the market smile's shape for the forecast imports its skew premium and was overconfident in walk-forward tests (section 6). Flat fallback if a chain is too sparse to fit; each candidate records `pop_model`. |
+| EV | E[payoff] under the forecast distribution, discounted, minus entry cost **including modelled slippage**. Any positive EV comes from the forecast disagreeing with market prices (level *and*, with a flat forecast, the smile's skew premium), net of costs. |
 | Kelly | `f* = p − (1−p)/b`, where p = forecast PoP and b = E[win]/E[loss] from quantiles of the same forecast distribution. Then × `kelly_fraction`, capped at `max_risk_per_trade_pct`. |
 
 Liquidity filter (every leg): spread ≤ 5% of mid, OI ≥ 500, volume ≥ 100.
@@ -231,6 +231,24 @@ The report (`backtest/calibration.py`) gives:
 * The slope of realised P&L on predicted EV (ideal 1.0), and a per-strategy breakdown.
 
 Everything is hold-to-expiry, because that is what EV and PoP predict.
+
+**What it has found so far (synthetic market only).** 6 tickers × 86 decision dates, top 3
+candidates each, about 1,500 settled outcomes per configuration:
+
+| forecast | forecast distribution | EV error/unit (95% CI) | top PoP bucket (pred → real) |
+|---|---|---|---|
+| HV/IV blend | flat | −$0 (−39..+42) | 90% → 100% (n=12) |
+| HAR+GARCH ensemble | flat (**default**) | −$13 (−73..+49) | 91% → 100% (n=7) |
+| HAR+GARCH ensemble | market smile shape | **−$134 (−212..−55)** | **95% → 71% (n=237)** |
+| HV/IV blend | market smile shape | −$42 (−89..+11) | 94% → 75% (n=274) |
+
+* Using the risk-neutral smile *shape* for the forecast made short call spreads look far safer
+  than they were (downside skew thins the priced upside tail). The default therefore keeps the
+  smile for market-implied PoP only.
+* No forecaster beats market-implied PoP by a meaningful margin (Brier skill within ±1.5%), and
+  the ensemble and the blend are statistically indistinguishable here. On this synthetic market,
+  IV is itself built from trailing HV, which favours the blend. Re-run on real history before
+  choosing.
 
 ## 7. Execution, fills and reconciliation
 
