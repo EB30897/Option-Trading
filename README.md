@@ -468,7 +468,22 @@ audit trail. EDGAR asks automated clients to identify themselves: set
 * Add `TRADIER_API_KEY` / `FINNHUB_API_KEY` as repository secrets and switch `providers` in
   `config/config.yaml` to make the daily plan use real data.
 
-## 16. Known limitations / next steps
+## 16. Connecting a paper account (Tradier sandbox)
+
+1. Create a free Tradier developer account; from its API-access page copy the **sandbox token** and
+   the **sandbox account number**.
+2. Copy `.env.example` to `.env` (git-ignored) and fill in `TRADIER_API_KEY` and `TRADIER_ACCOUNT_ID`
+   (and optionally `FINNHUB_API_KEY`, `SEC_USER_AGENT`). Every command loads it automatically.
+3. In `config/config.yaml` set `providers.market_data: tradier` and `providers.broker: tradier_sandbox`
+   (keep `tradier.base_url: https://sandbox.tradier.com/v1`).
+4. Run `python check_setup.py`. It checks every connection read-only (quote, option chain, price history,
+   account balance) and explains each failure.
+5. Then `python main.py --live --no-submit` to watch, or without `--no-submit` to paper trade.
+
+Sandbox quotes are about 15 minutes delayed and sandbox keys cannot stream. Live mode detects that and
+falls back to checking positions every `live.monitor_every_s` seconds.
+
+## 17. Known limitations / next steps
 
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own

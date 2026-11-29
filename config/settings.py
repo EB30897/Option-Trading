@@ -309,6 +309,11 @@ def _require_env(name: str) -> str:
 
 def load_settings(path: str | Path = "config/config.yaml") -> Settings:
     path = Path(path)
+    # Keys from the project's git-ignored .env (real environment variables win).
+    from core.envfile import load_env_file
+
+    if os.environ.get("OPTIONS_COMMITTEE_OFFLINE") != "1":
+        load_env_file(path.resolve().parent.parent / ".env")
     with open(path, "r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
     settings = Settings.model_validate(raw)

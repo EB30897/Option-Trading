@@ -269,6 +269,16 @@ class Committee:
                 loop.add_signal_handler(sig, stop.set)
 
         async def stream() -> None:
+            try:
+                await stream_loop()
+            except Exception as exc:  # noqa: BLE001 - e.g. sandbox keys cannot open a stream
+                log.warning("live price stream unavailable (%s: %s); falling back to snapshot checks every %.0fs",
+                            type(exc).__name__, exc, cfg.monitor_every_s)
+                print(f"\nNote: live price stream unavailable ({type(exc).__name__}). Continuing with checks every "
+                      f"{cfg.monitor_every_s:.0f}s and a full re-evaluation every {cfg.reevaluate_every_s:.0f}s.\n",
+                      flush=True)
+
+        async def stream_loop() -> None:
             # Re-subscribe whenever the set of position legs changes.
             while not stop.is_set():
                 self._symbols_dirty.clear()
