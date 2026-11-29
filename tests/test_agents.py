@@ -224,3 +224,15 @@ def test_fundamental_scoring(settings: Settings) -> None:
     assert rep.directional_bias > 0.3 and rep.earnings_in_window
     sparse = agent.evaluate(Fundamentals(ticker="X"), AgentMeta(agent="f"))
     assert sparse.meta.status is AgentStatus.DEGRADED and sparse.health_score == 50
+
+
+def test_lexicon_benchmark() -> None:
+    """In-sample regression check on a hand-labelled set (see agents/lexicon.py docstring)."""
+    path = Path(__file__).parent / "data" / "headlines.tsv"
+    rows = [ln.rstrip("\n").split("\t") for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    pol_ok = sum((1 if p > 0.25 else -1 if p < -0.25 else 0) == int(lab)
+                 for lab, _, h in rows for p in [lexicon_polarity(h)])
+    cat_ok = sum(classify_catalyst(h)[0].value == cat for _, cat, h in rows)
+    assert len(rows) >= 60
+    assert pol_ok / len(rows) >= 0.95, pol_ok / len(rows)
+    assert cat_ok / len(rows) >= 0.90, cat_ok / len(rows)

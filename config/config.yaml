@@ -95,7 +95,17 @@ quant:
   spread_width_pct: [0.025, 0.05] # vertical width as % of spot
   slippage_frac_of_half_spread: 0.5
   hv_window: 30
-  forecast_hv_weight: 0.5        # forecast vol = w*HV30 + (1-w)*ATM IV
+  forecast:
+    method: ensemble             # blend | har | garch | ensemble (HAR-RV + GARCH(1,1))
+    shrink_to_iv: 0.3            # final forecast = 0.7*model + 0.3*ATM IV
+    hv_weight: 0.5               # blend only: w*HV30 + (1-w)*IV (also the fallback)
+    min_obs: 120                 # fewer daily bars than this -> fall back to blend
+    lookback_days: 500
+    rv_estimator: garman_klass   # close_to_close | garman_klass (uses OHLC range)
+  smile:
+    enabled: true                # PoP/EV/Kelly from the fitted smile, not a flat vol
+    min_points: 5                # OTM quotes needed to fit; else flat-vol fallback
+    fit_width_sd: 2.5            # fit only quotes within 2.5 ATM std-devs of the forward
   min_pop_forecast: 0.30
   min_ev_to_risk: 0.0
   max_candidates_per_ticker: 5
@@ -121,6 +131,18 @@ risk:
     debit_take_profit_pct: 1.00  # ... or gaining 100%
     credit_take_profit_pct: 0.50 # buy back credit spreads at 50% of max profit
     credit_stop_loss_multiple: 2.0
+    stop_trigger: mid            # mid | natural: price that arms a stop
+    target_trigger: natural      # take profit only when it is actually executable
+    confirm_ticks: 2             # streamed evaluations in a row before exiting
+    max_quote_age_s: 15          # stale option quotes never trigger an exit
+
+execution:
+  paper:                         # local simulator fill model
+    fill_prob_at_mid: 0.3        # chance per attempt that a limit at mid fills
+    commission_per_contract: 0.65
+    fee_per_order: 0.0
+    seed: null                   # set an int for reproducible paper fills
+  reconcile: true                # compare the ledger to broker positions each monitor pass
 
 scoring:
   weights:                       # all factors in [-1, +1], aligned to trade direction
@@ -142,8 +164,18 @@ llm:
   enabled: false                 # true => Claude classifies headlines (needs ANTHROPIC_API_KEY)
   model: claude-opus-5-5
   effort: low
-  max_headlines: 25
+  max_headlines: 25              # per ticker per cycle
   timeout_s: 60
+  # Cost controls. Labels are cached per headline in the audit DB (never paid for twice).
+  mode: ambiguous_only           # all | ambiguous_only (only headlines the lexicon is unsure about)
+  ambiguity_threshold: 0.35
+  batch_window_s: 0.25           # one request for all tickers in a cycle
+  max_headlines_per_request: 60
+  max_requests_per_day: 200      # hard daily budget; over it => lexicon only
+  max_headlines_per_day: 3000
+  max_cost_usd_per_day: 5.0
+  price_input_per_mtok: 4.0      # USD list price for the model above (used for the cost estimate)
+  price_output_per_mtok: 20.0
 
 storage:
   sqlite_path: data/audit.db

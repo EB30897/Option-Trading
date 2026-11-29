@@ -9,7 +9,7 @@ from pathlib import Path
 from config.settings import load_settings
 from core.schemas import OrderStatus, Verdict
 from data_feeds.factory import build_feeds
-from main import Committee, build_broker
+from main import Committee, build_broker, chain_quote_source
 from storage.audit import AuditStore
 
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
@@ -18,7 +18,10 @@ CONFIG = Path(__file__).resolve().parents[1] / "config" / "config.yaml"
 def _committee(tmp_path: Path) -> Committee:
     s = load_settings(CONFIG)
     s.storage.sqlite_path = tmp_path / "audit.db"
-    return Committee(s, build_feeds(s), build_broker(s), AuditStore(s.storage.sqlite_path))
+    s.execution.paper.seed = 3
+    feeds = build_feeds(s)
+    quotes = chain_quote_source(feeds.market)
+    return Committee(s, feeds, build_broker(s, quotes), AuditStore(s.storage.sqlite_path), quotes)
 
 
 def test_full_cycle_paper(tmp_path: Path) -> None:
@@ -37,8 +40,14 @@ def test_full_cycle_paper(tmp_path: Path) -> None:
         for e in plan.entries:
             assert e.risk.verdict is Verdict.APPROVED
             assert e.risk.capital_at_risk <= c.settings.risk.max_risk_per_trade_pct * state.account.equity + 1e-6
-            assert e.order_result is not None and e.order_result.status is OrderStatus.FILLED
+            assert e.order_result is not None
+            assert e.order_result.status in (OrderStatus.FILLED, OrderStatus.ACCEPTED)
         assert len(plan.entries) <= c.settings.scoring.max_trades_per_day
+        filled = [e for e in plan.entries if e.order_result and e.order_result.status is OrderStatus.FILLED]
+        working = [e for e in plan.entries if e.order_result and e.order_result.status is OrderStatus.ACCEPTED]
+        # Only confirmed fills become positions; working orders wait in the pending book.
+        assert len(c.broker.ledger.data.positions) == len(filled)
+        assert len(c.broker.ledger.data.pending) == len(working)
 
         # Audit trail is complete
         db = sqlite3.connect(c.settings.storage.sqlite_path)
@@ -47,10 +56,11 @@ def test_full_cycle_paper(tmp_path: Path) -> None:
         assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == len(plan.entries)
 
-        # Positions are marked and exits evaluated without error
+        # Monitor syncs working orders, marks positions and evaluates exits without error
         await c.monitor_positions()
         acct = await c.broker.get_account()
         assert len(acct.positions) <= len(plan.entries)
+        assert all(p.entry_fees > 0 for p in c.broker.ledger.data.positions)  # commissions charged
         await c.feeds.aclose()
         c.audit.close()
 

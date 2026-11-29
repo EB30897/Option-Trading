@@ -253,8 +253,11 @@ class VolatilityMetrics(Contract):
     iv_rank: Score100
     iv_percentile: Score100
     iv_history_source: Literal["iv_history", "hv_proxy"]
-    forecast_vol: float  # the vol used for real-world EV / PoP
+    forecast_vol: float  # the vol used for real-world EV / PoP (target expiry)
+    forecast_method: str = "blend"  # blend | har | garch | ensemble (after IV shrinkage)
     expected_move_1sd: float  # USD, to the candidate expiry nearest the target DTE
+    smile_skew: float | None = None  # d(sigma^2)/d ln(K/F) of the fitted smile (target expiry)
+    smile_rmse_vol: float | None = None
 
 
 class LegSpec(Contract):
@@ -300,6 +303,8 @@ class RiskRewardMetrics(Contract):
     theoretical_value_bsm: float  # model value at leg IVs (mid-market fair value)
     theoretical_value_american: float | None = None  # FDM value (early exercise)
     early_exercise_premium: float | None = None
+    forecast_vol: float | None = None  # horizon-specific forecast used for this candidate
+    pop_model: Literal["smile", "flat"] = "flat"
 
 
 class CandidateTrade(Contract):
@@ -420,9 +425,11 @@ class OrderRequest(Contract):
 
 
 class OrderStatus(StrEnum):
-    ACCEPTED = "accepted"
+    ACCEPTED = "accepted"  # working at the broker, not (fully) filled yet
     FILLED = "filled"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"  # day order not filled by the close
     DRY_RUN = "dry_run"
 
 
@@ -433,6 +440,7 @@ class OrderResult(Contract):
     status: OrderStatus
     paper: bool
     fill_price: float | None = None
+    fees: float = 0.0
     message: str = ""
     submitted_at: datetime = Field(default_factory=utcnow)
 
@@ -475,9 +483,14 @@ class Position(Contract):
     max_loss_per_unit: float
     stop_loss: ExitRule | None = None
     take_profit: ExitRule | None = None
-    status: Literal["open", "closed"] = "open"
+    status: Literal["open", "closing", "closed"] = "open"
+    entry_fees: float = 0.0
+    exit_fees: float = 0.0
     exit_price: float | None = None
-    realized_pnl: float | None = None
+    closed_at: datetime | None = None
+    close_reason: str | None = None
+    realized_pnl: float | None = None  # net of fees
+    reconcile_issue: str | None = None
 
 
 class AccountState(Contract):
@@ -495,7 +508,8 @@ class AccountState(Contract):
         return max(0.0, (self.start_of_day_equity - self.equity) / self.start_of_day_equity)
 
     def open_positions(self) -> list[Position]:
-        return [p for p in self.positions if p.status == "open"]
+        """Positions still carrying risk (including ones with a working close order)."""
+        return [p for p in self.positions if p.status in ("open", "closing")]
 
 
 class TickerState(Contract):

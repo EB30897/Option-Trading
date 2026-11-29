@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
-import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from agents.base import BaseAgent
+from agents.lexicon import classify_catalyst, lexicon_polarity
+from core import clock
 from config.settings import Settings
 from core.schemas import (
     AgentMeta,
@@ -20,56 +21,6 @@ from core.schemas import (
 )
 from data_feeds.base import MacroCalendarProvider, NewsProvider
 from llm.claude import HeadlineClassifier
-
-# (pattern, catalyst, impact). First match wins, so order specific -> generic.
-_CATALYST_RULES: list[tuple[re.Pattern[str], CatalystType, float]] = [
-    (re.compile(r"\b(guidance|outlook|forecast)\b", re.I), CatalystType.GUIDANCE, 0.85),
-    (re.compile(r"\b(beats?|miss(es)?|earnings|quarterly results|eps)\b", re.I), CatalystType.EARNINGS, 0.80),
-    (re.compile(r"\b(lawsuit|sues?|antitrust|probe|investigation|regulator|fine[sd]?|recall)\b", re.I),
-     CatalystType.LEGAL_REGULATORY, 0.75),
-    (re.compile(r"\b(acquire[sd]?|acquisition|merger|takeover|buyout)\b", re.I), CatalystType.M_AND_A, 0.80),
-    (re.compile(r"\b(upgrade[sd]?|downgrade[sd]?|price target|initiates? coverage)\b", re.I),
-     CatalystType.ANALYST_REVISION, 0.55),
-    (re.compile(r"\b(launch(es|ed)?|unveil[sd]?|introduces?|new product)\b", re.I), CatalystType.PRODUCT_LAUNCH, 0.45),
-    (re.compile(r"\b(buyback|repurchase|dividend)\b", re.I), CatalystType.CAPITAL_RETURN, 0.40),
-    (re.compile(r"\b(ceo|cfo|resigns?|steps down|appoint(s|ed)?|names new)\b", re.I), CatalystType.MANAGEMENT, 0.35),
-    (re.compile(r"\b(10-[KQ]|8-K|13[DG]|S-1|form 4|files)\b", re.I), CatalystType.SEC_FILING, 0.25),
-    (re.compile(r"\b(fed|fomc|cpi|inflation|tariffs?|recession|rate (hike|cut))\b", re.I),
-     CatalystType.MACRO_SHOCK, 0.60),
-]
-
-_POS = {
-    "beat", "beats", "upgrade", "upgrades", "upgraded", "raises", "raised", "record", "strong", "robust",
-    "accelerates", "surge", "surges", "buyback", "outperform", "growth", "approval", "approved", "wins",
-    "increase", "demand", "expands", "partnership", "breakthrough",
-}
-_NEG = {
-    "miss", "misses", "downgrade", "downgrades", "downgraded", "cuts", "cut", "lawsuit", "antitrust",
-    "probe", "recall", "recalls", "weak", "weaker", "slowing", "decline", "falls", "plunge", "investigation",
-    "sell", "underperform", "fraud", "delay", "delays", "concerns", "layoffs", "warning",
-}
-_NEGATORS = {"not", "no", "without", "fails", "failed"}
-_WORD = re.compile(r"[a-z0-9\-]+")
-
-
-def lexicon_polarity(text: str) -> float:
-    """Bag-of-words polarity in [-1, 1] with one-token negation flipping."""
-    tokens = _WORD.findall(text.lower())
-    score = 0.0
-    for i, tok in enumerate(tokens):
-        s = 1.0 if tok in _POS else -1.0 if tok in _NEG else 0.0
-        if s and i > 0 and tokens[i - 1] in _NEGATORS:
-            s = -s
-        score += s
-    return float(math.tanh(score / 1.5))
-
-
-def classify_catalyst(text: str) -> tuple[CatalystType, float]:
-    for pattern, cat, impact in _CATALYST_RULES:
-        if pattern.search(text):
-            return cat, impact
-    return CatalystType.OTHER, 0.2
-
 
 def freshness(published_at: datetime, now: datetime, half_life_hours: float) -> float:
     age_h = max((now - published_at).total_seconds() / 3600.0, 0.0)
@@ -93,7 +44,7 @@ class NewsSentimentAgent(BaseAgent[SentimentReport]):
 
     async def _run(self, state: CommitteeState, ticker: str, meta: AgentMeta) -> SentimentReport:
         cfg = self.settings.sentiment
-        now = datetime.now(timezone.utc)
+        now = clock.now()
         items = await self.news.get_news(ticker, since=now - timedelta(hours=cfg.lookback_hours))
         horizon = now + timedelta(days=self.settings.quant.dte_max)
         macro_events = await self.macro.get_events(now, horizon)
@@ -104,24 +55,40 @@ class NewsSentimentAgent(BaseAgent[SentimentReport]):
         self, ticker: str, items: list[NewsItem], now: datetime, meta: AgentMeta
     ) -> list[ScoredHeadline]:
         cfg = self.settings.sentiment
+        lex: dict[str, tuple[CatalystType, float, float]] = {}
+        for it in items:
+            text = f"{it.headline}. {it.summary}"
+            cat, impact = classify_catalyst(text)
+            lex[it.id] = (cat, impact, lexicon_polarity(text))
+
         llm_labels: dict[str, tuple[CatalystType, float, float]] = {}
         if self.llm is not None and items:
-            try:
-                llm_labels = await self.llm.classify(ticker, items[: self.settings.llm.max_headlines])
-                meta.reasoning.append(f"LLM classified {len(llm_labels)}/{len(items)} headlines")
-            except Exception as exc:  # noqa: BLE001 - fall back to lexicon
-                meta.status = AgentStatus.DEGRADED
-                meta.reasoning.append(f"LLM classifier unavailable ({type(exc).__name__}); lexicon fallback")
+            lc = self.settings.llm
+            if lc.mode == "all":
+                ask = items
+            else:  # only what the lexicon is unsure about
+                ask = [it for it in items if abs(lex[it.id][2]) < lc.ambiguity_threshold
+                       or lex[it.id][0] is CatalystType.OTHER]
+            ask = ask[: lc.max_headlines]
+            if ask:
+                try:
+                    res = await self.llm.classify(ticker, ask)
+                    llm_labels = res.labels
+                    meta.reasoning.append(
+                        f"LLM labels for {len(llm_labels)}/{len(items)} headlines "
+                        f"({res.cached} cached, {res.sent} sent; {len(items) - len(ask)} confident lexicon)"
+                        + (f"; {res.note}" if res.note else ""))
+                except Exception as exc:  # noqa: BLE001 - fall back to lexicon
+                    meta.status = AgentStatus.DEGRADED
+                    meta.reasoning.append(f"LLM classifier unavailable ({type(exc).__name__}); lexicon fallback")
 
         out = []
         for it in items:
-            text = f"{it.headline}. {it.summary}"
             if it.id in llm_labels:
                 cat, impact, pol = llm_labels[it.id]
                 source = "llm"
             else:
-                cat, impact = classify_catalyst(text)
-                pol = lexicon_polarity(text)
+                cat, impact, pol = lex[it.id]
                 source = "lexicon"
             out.append(
                 ScoredHeadline(

@@ -12,6 +12,7 @@ import numpy as np
 
 from agents.base import BaseAgent
 from config.settings import Settings
+from core import clock
 from core.schemas import (
     AgentMeta,
     AgentStatus,
@@ -26,7 +27,9 @@ from core.schemas import (
 )
 from data_feeds.base import FundamentalsProvider, MarketDataProvider
 from quant import options_math as om
+from quant.smile import SmileFit, SmileTerminal, fit_smile
 from quant.strategies import Structure, atm_iv, build_structures, price_chain, to_legs
+from quant.vol_forecast import ShrunkForecast, build_forecaster
 
 M = om.CONTRACT_MULTIPLIER
 
@@ -34,6 +37,10 @@ M = om.CONTRACT_MULTIPLIER
 class IVHistoryStore(Protocol):
     async def get_iv_history(self, ticker: str, lookback_days: int) -> list[float]: ...
     async def record_iv(self, ticker: str, day: date, atm_iv: float) -> None: ...
+
+
+def trading_days(T: float) -> int:
+    return max(int(round(T * om.TRADING_DAYS)), 1)
 
 
 def year_fraction(expiration: date, now: datetime) -> float:
@@ -60,11 +67,11 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
     async def _run(self, state: CommitteeState, ticker: str, meta: AgentMeta) -> QuantReport:
         cfg = self.settings.quant
         r = self.settings.risk_free_rate
-        now = datetime.now(timezone.utc)
+        now = clock.now()
 
         quote, bars, expirations, fund = await asyncio.gather(
             self.market.get_quote(ticker),
-            self.market.get_daily_bars(ticker, 300),
+            self.market.get_daily_bars(ticker, max(cfg.forecast.lookback_days, 300)),
             self.market.get_expirations(ticker),
             self.fundamentals.get_fundamentals(ticker),
         )
@@ -91,12 +98,24 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
         iv_atm = atm_iv(target_chain.contracts, spot, T_target, r, q)
         if iv_atm is None:
             raise RuntimeError("could not solve ATM IV for target expiry")
-        vol = await self._vol_metrics(ticker, closes, hv, iv_atm, spot, T_target, now, meta)
+        fc = cfg.forecast
+        forecaster = build_forecaster(bars, iv_atm, hv, fc.method, fc.shrink_to_iv, fc.hv_weight,
+                                      fc.min_obs, fc.rv_estimator)
+        if forecaster.note:
+            meta.status = AgentStatus.DEGRADED
+            meta.reasoning.append(forecaster.note)
+        vol = await self._vol_metrics(ticker, closes, hv, iv_atm, spot, T_target, now, meta, forecaster)
 
         # ---- Candidate generation and evaluation ------------------------------------
         # CPU-bound numerics run in a worker thread so this agent doesn't stall the
         # event loop (and the other agents' network I/O) while it crunches.
-        evaluated, rejected = await asyncio.to_thread(self._evaluate_chains, ticker, chains, spot, r, q, vol, now)
+        evaluated, rejected, smiles = await asyncio.to_thread(
+            self._evaluate_chains, ticker, chains, spot, r, q, vol, now, forecaster
+        )
+        target_smile = smiles.get(target_exp)
+        if target_smile is not None:
+            vol.smile_skew = round(target_smile.b, 5)
+            vol.smile_rmse_vol = round(target_smile.rmse_vol, 5)
 
         # Keep the best N per direction so the orchestrator can pick the side.
         ranked: list[CandidateTrade] = []
@@ -109,7 +128,9 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
 
         meta.reasoning.append(
             f"spot {spot:.2f}, HV{cfg.hv_window} {hv:.3f}, ATM IV {iv_atm:.3f} (IV/HV {vol.iv_hv_ratio:.2f}, "
-            f"IVR {vol.iv_rank:.0f} via {vol.iv_history_source}); forecast vol {vol.forecast_vol:.3f}; "
+            f"IVR {vol.iv_rank:.0f} via {vol.iv_history_source}); forecast vol {vol.forecast_vol:.3f} "
+            f"({vol.forecast_method}, {fc.shrink_to_iv:.0%} shrink to IV); "
+            f"smile {'fitted' if target_smile else 'flat fallback'}; "
             f"{len(evaluated)} structures passed, kept {len(ranked)}; rejections {dict(rejected)}"
         )
         return QuantReport(meta=meta, ticker=ticker, spot=spot, risk_free_rate=r, vol=vol,
@@ -117,11 +138,12 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
 
     def _evaluate_chains(
         self, ticker: str, chains: list[OptionChain], spot: float, r: float, q: float,
-        vol: VolatilityMetrics, now: datetime,
-    ) -> tuple[list[CandidateTrade], Counter[str]]:
+        vol: VolatilityMetrics, now: datetime, forecaster: ShrunkForecast,
+    ) -> tuple[list[CandidateTrade], Counter[str], dict[date, SmileFit]]:
         cfg = self.settings.quant
         rejected: Counter[str] = Counter()
         evaluated: list[CandidateTrade] = []
+        smiles: dict[date, SmileFit] = {}
         for chain in chains:
             exp = chain.contracts[0].expiration if chain.contracts else None
             if exp is None:
@@ -129,13 +151,21 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
             T = year_fraction(exp, now)
             priced, rej = price_chain(chain, T, r, q, cfg.liquidity)
             rejected.update(rej)
+            fvol = forecaster.forecast(trading_days(T))
+            smile = fit_smile(priced, spot, T, r, q, cfg.smile.min_points, cfg.smile.fit_width_sd) if cfg.smile.enabled else None
+            mkt_dist = fc_dist = None
+            if smile is not None:
+                smiles[exp] = smile
+                mkt_dist = SmileTerminal(smile, spot, T, r, q)
+                # Same smile shape, level rescaled so its ATM vol equals the forecast.
+                fc_dist = SmileTerminal(smile, spot, T, r, q, vol_scale=fvol / smile.atm_vol)
             for s in build_structures(priced, spot, exp, cfg):
-                cand, reason = self._evaluate(ticker, s, spot, T, r, q, vol, now)
+                cand, reason = self._evaluate(ticker, s, spot, T, r, q, now, fvol, mkt_dist, fc_dist)
                 if cand is None:
                     rejected[reason or "unknown"] += 1
                 else:
                     evaluated.append(cand)
-        return evaluated, rejected
+        return evaluated, rejected, smiles
 
     def _add_american_all(self, cands: list[CandidateTrade], now: datetime, r: float, q: float) -> None:
         for c in cands:
@@ -143,7 +173,7 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
 
     async def _vol_metrics(
         self, ticker: str, closes: np.ndarray, hv: float, iv_atm: float, spot: float, T: float,
-        now: datetime, meta: AgentMeta,
+        now: datetime, meta: AgentMeta, forecaster: ShrunkForecast,
     ) -> VolatilityMetrics:
         cfg = self.settings.quant
         history = await self.market.get_atm_iv_history(ticker, 252)
@@ -158,18 +188,18 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
             history = list(om.rolling_historical_volatility(closes[-253:], cfg.hv_window))
             source = "hv_proxy"
             meta.reasoning.append("insufficient IV history: IV rank/percentile use rolling-HV proxy")
-        w = cfg.forecast_hv_weight
         return VolatilityMetrics(
             atm_iv=round(iv_atm, 5), hv_30=round(hv, 5), iv_hv_ratio=round(iv_atm / hv, 4),
             iv_rank=round(om.iv_rank(iv_atm, history), 2), iv_percentile=round(om.iv_percentile(iv_atm, history), 2),
             iv_history_source=source,
-            forecast_vol=round(w * hv + (1 - w) * iv_atm, 5),
+            forecast_vol=round(forecaster.forecast(trading_days(T)), 5),
+            forecast_method=forecaster.method_used,
             expected_move_1sd=round(om.expected_move(spot, iv_atm, T), 4),
         )
 
     def _evaluate(
-        self, ticker: str, s: Structure, spot: float, T: float, r: float, q: float,
-        vol: VolatilityMetrics, now: datetime,
+        self, ticker: str, s: Structure, spot: float, T: float, r: float, q: float, now: datetime,
+        fvol: float, mkt_dist: SmileTerminal | None = None, fc_dist: SmileTerminal | None = None,
     ) -> tuple[CandidateTrade | None, str | None]:
         cfg = self.settings.quant
         legs = to_legs(s, cfg.slippage_frac_of_half_spread)
@@ -177,7 +207,9 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
         if abs(debit) < 0.05:
             return None, "negligible_premium"
         mkt_iv = float(np.mean([leg.iv for leg in legs if leg.iv]))
-        rr = om.analyze_strategy(legs, spot, T, r, q, implied_vol=mkt_iv, forecast_vol=vol.forecast_vol)
+        rr = om.analyze_strategy(legs, spot, T, r, q, implied_vol=mkt_iv, forecast_vol=fvol,
+                                 market_dist=mkt_dist, forecast_dist=fc_dist)
+        pop_model: Literal["smile", "flat"] = "smile" if mkt_dist is not None else "flat"
         if not math.isfinite(rr.max_loss) or rr.max_loss >= 0:
             return None, "undefined_risk"
         max_loss = -rr.max_loss  # positive, per share
@@ -216,8 +248,8 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
             f"max loss ${max_loss * M:,.0f}, max profit "
             + ("unlimited" if not math.isfinite(max_profit_usd) else f"${max_profit_usd:,.0f}")
             + f", breakeven(s) {bes}",
-            f"PoP {rr.pop_forecast:.1%} (forecast vol {vol.forecast_vol:.3f}) vs "
-            f"{rr.pop_risk_neutral:.1%} market-implied (IV {mkt_iv:.3f})",
+            f"PoP {rr.pop_forecast:.1%} (forecast vol {fvol:.3f}) vs "
+            f"{rr.pop_risk_neutral:.1%} market-implied ({pop_model} model, leg IV {mkt_iv:.3f})",
             f"EV ${rr.expected_value * M:+,.2f}/contract = {ev_to_risk:+.2%} of risk",
             f"Greeks/unit: delta {g.delta * M:+.1f}sh, theta ${g.theta * M:+.2f}/day, vega ${g.vega * M:+.2f}/vol-pt",
         ]
@@ -235,6 +267,7 @@ class OptionsQuantAgent(BaseAgent[QuantReport]):
                 pop_forecast=round(rr.pop_forecast, 5), expected_value=round(rr.expected_value * M, 2),
                 ev_to_risk=round(ev_to_risk, 5), expected_win=round(rr.expected_payoff_win * M, 2),
                 expected_loss=round(rr.expected_payoff_loss * M, 2), theoretical_value_bsm=round(theo * M, 2),
+                forecast_vol=round(fvol, 5), pop_model=pop_model,
             ),
             quant_score=round(score, 5),
             justification=justification,

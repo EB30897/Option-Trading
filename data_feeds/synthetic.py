@@ -12,7 +12,7 @@ import asyncio
 import math
 import zlib
 from collections.abc import AsyncIterator
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
@@ -21,12 +21,11 @@ from core.schemas import (
     Fundamentals,
     NewsItem,
     OptionChain,
-    OptionContract,
-    OptionKind,
     Quote,
 )
 from data_feeds.base import FundamentalsProvider, MarketDataProvider, NewsProvider
-from quant.options_math import CALENDAR_DAYS, bsm_price, rolling_historical_volatility
+from data_feeds.model_chain import model_chain, model_contract, parse_occ
+from quant.options_math import rolling_historical_volatility
 
 # Rough, illustrative starting levels and vol regimes - not live prices.
 _PROFILES: dict[str, tuple[float, float]] = {
@@ -146,50 +145,43 @@ class SyntheticMarket(MarketDataProvider):
 
     async def get_option_chain(self, symbol: str, expiration: date) -> OptionChain:
         spot = self._spot(symbol)
-        _, iv_hist = self._history(symbol)
-        atm_iv = float(iv_hist[-1])
         now = datetime.now(timezone.utc)
-        expiry_dt = datetime.combine(expiration, time(20, 0), tzinfo=timezone.utc)
-        T = max((expiry_dt - now).total_seconds() / 86400 / CALENDAR_DAYS, 1 / CALENDAR_DAYS)
-        r = _rng(self.seed, symbol, expiration.isoformat(), self._today.isoformat(), "chain")
-        step = _strike_step(spot)
-        center = round(spot / step) * step
-        strikes = [center + i * step for i in range(-25, 26) if center + i * step > 0]
-        term = 1.0 + 0.08 * math.log(max(T * 12, 0.25))  # mild upward term structure
-        contracts: list[OptionContract] = []
-        for k in strikes:
-            m = math.log(k / spot)
-            iv = max(atm_iv * term * (1 - 0.9 * m + 2.5 * m * m), 0.05)
-            for kind in (OptionKind.CALL, OptionKind.PUT):
-                fair = float(bsm_price(spot, k, T, self.r, iv, "call" if kind is OptionKind.CALL else "put"))
-                moneyness = abs(m) / max(atm_iv * math.sqrt(T), 1e-3)
-                spread_pct = 0.012 + 0.012 * moneyness + float(r.uniform(0, 0.02))
-                if r.random() < 0.08:  # sprinkle illiquid quotes to exercise the filters
-                    spread_pct *= 4
-                half = max(0.01, fair * spread_pct / 2)
-                bid = max(round(fair - half, 2), 0.0)
-                ask = round(fair + half, 2)
-                if ask <= 0.01:
-                    continue
-                oi = int(max(0, r.lognormal(8.0 - 0.9 * moneyness, 0.8)))
-                vol = int(max(0, oi * r.uniform(0.05, 0.6)))
-                contracts.append(
-                    OptionContract(
-                        symbol=_occ(symbol, expiration, kind, k), underlying=symbol, kind=kind,
-                        strike=round(k, 2), expiration=expiration, bid=bid, ask=ask,
-                        last=round(fair, 2), volume=vol, open_interest=oi, vendor_iv=round(iv, 4),
-                    )
-                )
+        contracts = model_chain(symbol, expiration, spot, now, self.r, self._atm_iv(symbol), self._key())
         return OptionChain(underlying=symbol, spot=spot, as_of=now, contracts=contracts)
 
+    def _atm_iv(self, symbol: str) -> float:
+        return float(self._history(symbol)[1][-1])
+
+    def _key(self) -> str:
+        return f"{self.seed}|{self._today.isoformat()}"
+
+    def option_quote(self, occ: str) -> Quote | None:
+        """Live quote for one contract, priced exactly as in the chain snapshot."""
+        parsed = parse_occ(occ)
+        if parsed is None:
+            return None
+        root, exp, kind, strike = parsed
+        c = model_contract(root, exp, kind, strike, self._spot(root), datetime.now(timezone.utc), self.r,
+                           self._atm_iv(root), self._key())
+        if c is None:
+            return None
+        return Quote(symbol=occ, last=c.mid, bid=c.bid, ask=c.ask)
+
     async def stream_quotes(self, symbols: list[str], interval_s: float = 1.0) -> AsyncIterator[Quote]:
+        """Underlying ticks follow a random walk; option symbols (OCC) are repriced off it."""
         r = np.random.default_rng()
+        options = [s for s in symbols if parse_occ(s)]
+        underlyings = [s for s in symbols if s not in options]
         while True:
-            for s in symbols:
+            for s in underlyings:
                 _, vol = _profile(s, self.seed)
                 px = self._spot(s) * math.exp(r.normal(0, vol / math.sqrt(252 * 390 * 60)))
                 self._live_spot[s] = round(px, 2)
                 yield Quote(symbol=s, last=self._live_spot[s])
+            for occ in options:
+                q = self.option_quote(occ)
+                if q is not None:
+                    yield q
             await asyncio.sleep(interval_s)
 
 
@@ -249,19 +241,3 @@ class SyntheticNews(NewsProvider):
                 )
             )
         return items
-
-
-def _strike_step(spot: float) -> float:
-    if spot < 25:
-        return 0.5
-    if spot < 100:
-        return 1.0
-    if spot < 250:
-        return 2.5
-    if spot < 500:
-        return 5.0
-    return 10.0
-
-
-def _occ(root: str, expiration: date, kind: OptionKind, strike: float) -> str:
-    return f"{root}{expiration:%y%m%d}{'C' if kind is OptionKind.CALL else 'P'}{int(round(strike * 1000)):08d}"

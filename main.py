@@ -25,7 +25,7 @@ import logging
 import math
 import signal
 import sys
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
 from agents.fundamental import FundamentalAnalystAgent
@@ -34,23 +34,52 @@ from agents.quant_agent import OptionsQuantAgent
 from agents.risk import RiskManagerAgent
 from agents.sentiment import NewsSentimentAgent
 from config.settings import Settings, load_settings
+from core import clock
 from core.schemas import (
     CommitteeState,
     OrderResult,
     OrderStatus,
     Position,
+    Quote,
     TickerState,
     TradePlan,
 )
+from data_feeds.base import MarketDataProvider
 from data_feeds.factory import DataFeeds, build_feeds
+from data_feeds.model_chain import parse_occ
 from execution.base import Broker, PositionLedger
-from quant.options_math import CONTRACT_MULTIPLIER as M
+from execution.exit_monitor import ExitMonitor, exit_limit, exit_reason
+from execution.pricing import LegQuote, QuoteSource, position_prices
 from storage.audit import AuditStore
 
 log = logging.getLogger("committee")
 
 
-def build_broker(settings: Settings) -> Broker:
+def chain_quote_source(market: MarketDataProvider) -> QuoteSource:
+    """Snapshot bid/ask for OCC symbols by pulling the chains they belong to."""
+
+    async def quotes(symbols: list[str]) -> dict[str, LegQuote]:
+        groups: dict[tuple[str, date], set[str]] = {}
+        for sym in symbols:
+            parsed = parse_occ(sym)
+            if parsed:
+                groups.setdefault((parsed[0], parsed[1]), set()).add(sym)
+        out: dict[str, LegQuote] = {}
+        chains = await asyncio.gather(*(market.get_option_chain(root, exp) for root, exp in groups),
+                                      return_exceptions=True)
+        for (key, wanted), chain in zip(groups.items(), chains):
+            if isinstance(chain, BaseException):
+                log.warning("quote snapshot for %s %s failed: %r", key[0], key[1], chain)
+                continue
+            for c in chain.contracts:
+                if c.symbol in wanted:
+                    out[c.symbol] = LegQuote(c.bid, c.ask)
+        return out
+
+    return quotes
+
+
+def build_broker(settings: Settings, quotes: QuoteSource) -> Broker:
     ledger_path = settings.storage.sqlite_path.parent / f"ledger_{settings.providers.broker}.json"
     ledger = PositionLedger(ledger_path, initial_cash=settings.runtime.account_equity_fallback)
     p = settings.providers
@@ -64,20 +93,26 @@ def build_broker(settings: Settings) -> Broker:
         return TradierSandboxBroker(p.tradier, ledger)
     from execution.paper import PaperBroker
 
-    return PaperBroker(ledger)
+    return PaperBroker(ledger, settings.execution.paper, quotes)
 
 
 class Committee:
-    def __init__(self, settings: Settings, feeds: DataFeeds, broker: Broker, audit: AuditStore) -> None:
+    def __init__(
+        self, settings: Settings, feeds: DataFeeds, broker: Broker, audit: AuditStore,
+        quotes: QuoteSource | None = None,
+    ) -> None:
         self.settings = settings
         self.feeds = feeds
         self.broker = broker
         self.audit = audit
+        self.quotes = quotes or chain_quote_source(feeds.market)
+        self.exits = ExitMonitor(settings.risk.exits)
+        self._symbols_dirty = asyncio.Event()
         llm = None
         if settings.llm.enabled:
             from llm.claude import HeadlineClassifier
 
-            llm = HeadlineClassifier(settings.llm)
+            llm = HeadlineClassifier(settings.llm, cache=audit)
         self.fundamental = FundamentalAnalystAgent(settings, feeds.fundamentals)
         self.sentiment = NewsSentimentAgent(settings, feeds.news, feeds.macro, llm)
         self.quant = OptionsQuantAgent(settings, feeds.market, feeds.fundamentals, iv_store=audit)
@@ -107,8 +142,10 @@ class Committee:
         return ts
 
     def _trades_today(self) -> int:
-        today = datetime.now(timezone.utc).date()
-        return sum(1 for p in self.broker.ledger.data.positions if p.opened_at.date() == today)
+        today = clock.today()
+        filled = sum(1 for p in self.broker.ledger.data.positions if p.opened_at.date() == today)
+        working = sum(1 for p in self.broker.ledger.data.pending.values() if p.kind == "open")
+        return filled + working
 
     async def run_cycle(self, submit: bool, tickers: list[str] | None = None) -> CommitteeState:
         self.feeds.fundamentals.reset()
@@ -132,51 +169,78 @@ class Committee:
             if entry.order is None:
                 continue
             try:
-                result = await self.broker.submit(entry.order)
+                result = await self.broker.open(open_position_from_entry(entry, None), entry.order)
             except Exception as exc:  # noqa: BLE001 - record and continue
                 result = OrderResult(client_order_id=entry.order.client_order_id, broker=self.broker.name,
                                      broker_order_id=None, status=OrderStatus.REJECTED,
                                      paper=self.broker.paper, message=f"{type(exc).__name__}: {exc}")
             entry.order_result = result
             await self.audit.record_order(plan.run_id, entry.order, result)
-            if result.status in (OrderStatus.FILLED, OrderStatus.ACCEPTED):
-                await self.broker.record_open(open_position_from_entry(entry, result.fill_price))
+            if result.status is OrderStatus.FILLED:
+                self._symbols_dirty.set()
 
-    # ---- position monitoring ----------------------------------------------------------
-
-    async def position_mark(self, pos: Position) -> tuple[float, float]:
-        """(per-share mark, spot). Debit positions: liquidation value; credit: cost to close."""
-        expiry = pos.legs[0].occ_symbol  # all legs share the expiry in these structures
-        chain = await self.feeds.market.get_option_chain(pos.ticker, _expiry_from_occ(expiry, pos.ticker))
-        by_symbol = {c.symbol: c for c in chain.contracts}
-        value = 0.0
-        for leg in pos.legs:
-            c = by_symbol.get(leg.occ_symbol)
-            if c is None:
-                raise LookupError(f"{leg.occ_symbol} missing from chain")
-            value += (1 if leg.side == "buy" else -1) * leg.ratio * c.mid
-        return (value if pos.entry_price > 0 else -value), chain.spot
+    # ---- position monitoring (snapshot path; the stream path is in live()) -----------
 
     async def monitor_positions(self) -> list[OrderResult]:
-        closed: list[OrderResult] = []
+        """Sync working orders, mark positions, apply exits, reconcile with the broker."""
+        events: list[OrderResult] = []
+        for res in await self.broker.sync():
+            await self.audit.record_order(None, None, res)
+            events.append(res)
+            self._symbols_dirty.set()
+
+        positions = self.broker.ledger.open_positions()
+        quotes = await self.quotes([leg.occ_symbol for p in positions for leg in p.legs])
+        spots: dict[str, float] = {}
+        for t in {p.ticker for p in positions}:
+            with contextlib.suppress(Exception):
+                spots[t] = (await self.feeds.market.get_quote(t)).last
         marks: dict[str, float] = {}
-        for pos in self.broker.ledger.open_positions():
-            try:
-                mark, spot = await self.position_mark(pos)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("cannot mark %s %s: %r", pos.ticker, pos.position_id, exc)
+        for pos in positions:
+            prices = position_prices(pos, quotes)
+            if prices is None:
+                log.warning("cannot mark %s %s: missing leg quotes", pos.ticker, pos.position_id)
                 continue
+            mark, natural = prices
             marks[pos.position_id] = mark
-            reason = _exit_reason(pos, mark, spot)
+            reason = exit_reason(pos, mark, natural, spots.get(pos.ticker), self.settings.risk.exits)
             if reason:
-                res = await self.broker.close(pos, mark, reason)
-                await self.audit.record_order(None, None, res)
-                log.info("EXIT %s %s: %s", pos.ticker, pos.strategy.value, res.message)
-                closed.append(res)
+                events.append(await self._exit(pos, natural, reason))
         if marks:
-            await self.broker.update_marks({k: v for k, v in marks.items()
-                                            if any(p.position_id == k for p in self.broker.ledger.open_positions())})
-        return closed
+            await self.broker.update_marks(marks)
+
+        if self.settings.execution.reconcile:
+            try:
+                issues = await self.broker.reconcile()
+            except Exception as exc:  # noqa: BLE001
+                issues = [f"reconciliation failed: {exc!r}"]
+            for msg in issues:
+                log.warning("RECONCILE %s", msg)
+            if issues:
+                await self.audit.record_event("reconciliation", {"broker": self.broker.name, "issues": issues})
+        return events
+
+    async def _exit(self, pos: Position, natural: float, reason: str) -> OrderResult:
+        res = await self.broker.close(pos, exit_limit(pos, natural), reason)
+        await self.audit.record_order(None, None, res)
+        log.info("EXIT %s %s (%s): %s %s", pos.ticker, pos.strategy.value, reason, res.status.value, res.message)
+        self._symbols_dirty.set()
+        return res
+
+    def stream_symbols(self) -> list[str]:
+        live = self.broker.ledger.open_positions()
+        return sorted(set(self.settings.watchlist) | self.exits.symbols_for(live))
+
+    async def on_quote(self, q: Quote) -> list[OrderResult]:
+        """Tick-level exit evaluation for the positions this quote touches."""
+        self.exits.update(q)
+        parsed = parse_occ(q.symbol)
+        ticker = parsed[0] if parsed else q.symbol
+        touched = [p for p in self.broker.ledger.open_positions() if p.ticker == ticker]
+        out = []
+        for sig in self.exits.evaluate(touched):
+            out.append(await self._exit(sig.position, sig.limit_price, sig.reason))
+        return out
 
     # ---- real-time loop ---------------------------------------------------------------
 
@@ -190,12 +254,22 @@ class Committee:
                 loop.add_signal_handler(sig, stop.set)
 
         async def stream() -> None:
-            async for q in self.feeds.market.stream_quotes(self.settings.watchlist):
-                ref = self.last_spot.get(q.symbol)
-                if ref and abs(q.last / ref - 1) >= cfg.reprice_trigger_pct:
-                    log.info("%s moved %.2f%% since last evaluation -> re-run", q.symbol, (q.last / ref - 1) * 100)
-                    self.last_spot[q.symbol] = q.last
-                    trigger.set()
+            # Re-subscribe whenever the set of position legs changes.
+            while not stop.is_set():
+                self._symbols_dirty.clear()
+                symbols = self.stream_symbols()
+                log.info("streaming %d symbols", len(symbols))
+                async for q in self.feeds.market.stream_quotes(symbols):
+                    if parse_occ(q.symbol) is None:
+                        ref = self.last_spot.get(q.symbol)
+                        if ref and abs(q.last / ref - 1) >= cfg.reprice_trigger_pct:
+                            log.info("%s moved %.2f%% since last evaluation -> re-run",
+                                     q.symbol, (q.last / ref - 1) * 100)
+                            self.last_spot[q.symbol] = q.last
+                            trigger.set()
+                    await self.on_quote(q)
+                    if self._symbols_dirty.is_set() or stop.is_set():
+                        break
 
         async def evaluator() -> None:
             while not stop.is_set():
@@ -206,6 +280,7 @@ class Committee:
                     await asyncio.wait_for(trigger.wait(), timeout=cfg.reevaluate_every_s)
 
         async def monitor() -> None:
+            # Snapshot fallback: catches anything the stream missed, syncs fills, reconciles.
             while not stop.is_set():
                 await self.monitor_positions()
                 with contextlib.suppress(asyncio.TimeoutError):
@@ -216,26 +291,6 @@ class Committee:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-
-
-def _expiry_from_occ(occ: str, root: str) -> date:
-    s = occ[len(root):len(root) + 6]
-    return date(2000 + int(s[:2]), int(s[2:4]), int(s[4:6]))
-
-
-def _exit_reason(pos: Position, mark: float, spot: float) -> str | None:
-    debit = pos.entry_price > 0
-    sl, tp = pos.stop_loss, pos.take_profit
-    if sl:
-        if (debit and mark <= sl.option_mark) or (not debit and mark >= sl.option_mark):
-            return f"stop-loss (mark {mark:.2f} vs {sl.option_mark:.2f})"
-        if sl.underlying_price is not None:
-            bullish = pos.strategy.value in {"long_call", "bull_call_debit_spread", "bull_put_credit_spread"}
-            if (bullish and spot < sl.underlying_price) or (not bullish and spot > sl.underlying_price):
-                return f"underlying guard (spot {spot:.2f} vs {sl.underlying_price:.2f})"
-    if tp and ((debit and mark >= tp.option_mark) or (not debit and mark <= tp.option_mark)):
-        return f"take-profit (mark {mark:.2f} vs {tp.option_mark:.2f})"
-    return None
 
 
 # ---- console report -------------------------------------------------------------------
@@ -268,7 +323,8 @@ def print_plan(state: CommitteeState) -> None:
         if q and q.vol:
             v = q.vol
             out.write(f" {'':<6} {'quant':<12} {q.meta.status.value:<9} spot {q.spot:.2f} IV {v.atm_iv:.1%} "
-                      f"HV {v.hv_30:.1%} IVR {v.iv_rank:.0f} ({v.iv_history_source}); "
+                      f"HV {v.hv_30:.1%} fcst {v.forecast_vol:.1%} ({v.forecast_method}) IVR {v.iv_rank:.0f} "
+                      f"({v.iv_history_source}); "
                       f"{len(q.candidates)} candidates\n")
         elif q:
             out.write(f" {'':<6} {'quant':<12} {q.meta.status.value:<9} {q.meta.error or 'no candidates'}\n")
@@ -308,8 +364,9 @@ async def amain(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     feeds = build_feeds(settings)
     audit = AuditStore(settings.storage.sqlite_path)
-    broker = build_broker(settings)
-    committee = Committee(settings, feeds, broker, audit)
+    quotes = chain_quote_source(feeds.market)
+    broker = build_broker(settings, quotes)
+    committee = Committee(settings, feeds, broker, audit, quotes)
     try:
         if args.live:
             await committee.live(submit=not args.no_submit)

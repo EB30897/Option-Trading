@@ -98,6 +98,21 @@ class LiquidityCfg(_Cfg):
     min_volume: int = 100
 
 
+class ForecastCfg(_Cfg):
+    method: Literal["blend", "har", "garch", "ensemble"] = "ensemble"
+    shrink_to_iv: float = Field(0.3, ge=0.0, le=1.0)  # final = (1-s)*model + s*ATM IV
+    hv_weight: float = Field(0.5, ge=0.0, le=1.0)  # only for method=blend / fallback
+    min_obs: int = 120
+    lookback_days: int = 500
+    rv_estimator: Literal["close_to_close", "garman_klass"] = "garman_klass"
+
+
+class SmileCfg(_Cfg):
+    enabled: bool = True
+    min_points: int = 5
+    fit_width_sd: float = 2.5
+
+
 class QuantCfg(_Cfg):
     dte_min: int = 14
     dte_max: int = 60
@@ -108,7 +123,8 @@ class QuantCfg(_Cfg):
     spread_width_pct: list[float] = [0.025, 0.05]
     slippage_frac_of_half_spread: float = 0.5
     hv_window: int = 30
-    forecast_hv_weight: float = Field(0.5, ge=0.0, le=1.0)
+    forecast: "ForecastCfg" = Field(default_factory=lambda: ForecastCfg())
+    smile: "SmileCfg" = Field(default_factory=lambda: SmileCfg())
     min_pop_forecast: float = 0.30
     min_ev_to_risk: float = 0.0
     max_candidates_per_ticker: int = 5
@@ -121,6 +137,24 @@ class ExitCfg(_Cfg):
     debit_take_profit_pct: float = 1.00
     credit_take_profit_pct: float = 0.50
     credit_stop_loss_multiple: float = 2.0
+    # Stops on mid avoid spread-induced false stops; targets on the executable
+    # (natural) price so a "hit" is one you could actually take.
+    stop_trigger: Literal["mid", "natural"] = "mid"
+    target_trigger: Literal["mid", "natural"] = "natural"
+    confirm_ticks: int = Field(2, ge=1)  # consecutive streamed evaluations before acting
+    max_quote_age_s: float = 15.0  # ignore stale option quotes in the streaming monitor
+
+
+class PaperFillCfg(_Cfg):
+    fill_prob_at_mid: float = Field(0.3, ge=0.0, le=1.0)  # per attempt, limit exactly at mid
+    commission_per_contract: float = 0.65
+    fee_per_order: float = 0.0
+    seed: int | None = None
+
+
+class ExecutionCfg(_Cfg):
+    paper: PaperFillCfg = PaperFillCfg()
+    reconcile: bool = True
 
 
 class RiskCfg(_Cfg):
@@ -174,8 +208,18 @@ class LLMCfg(_Cfg):
     enabled: bool = False
     model: str = "claude-opus-5-5"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
-    max_headlines: int = 25
+    max_headlines: int = 25  # per ticker per cycle
     timeout_s: float = 60.0
+    # --- cost controls
+    mode: Literal["all", "ambiguous_only"] = "ambiguous_only"
+    ambiguity_threshold: float = 0.35  # lexicon |polarity| below this (or catalyst OTHER) -> ask the LLM
+    batch_window_s: float = 0.25  # coalesce concurrent tickers into one request
+    max_headlines_per_request: int = 60
+    max_requests_per_day: int = 200
+    max_headlines_per_day: int = 3000
+    max_cost_usd_per_day: float = 5.0
+    price_input_per_mtok: float = 4.0  # USD; Claude Opus 5.5 list price - update if you change model
+    price_output_per_mtok: float = 20.0
 
 
 class StorageCfg(_Cfg):
@@ -208,6 +252,7 @@ class Settings(_Cfg):
     risk: RiskCfg = RiskCfg()
     scoring: ScoringCfg = ScoringCfg()
     llm: LLMCfg = LLMCfg()
+    execution: ExecutionCfg = ExecutionCfg()
     storage: StorageCfg = StorageCfg()
     live: LiveCfg = LiveCfg()
 

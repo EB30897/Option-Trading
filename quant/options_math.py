@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Literal, Sequence
+from typing import Literal, Protocol, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -559,6 +559,71 @@ def conditional_win_loss(
     return (float(wins.mean()) if wins.size else 0.0, float(losses.mean()) if losses.size else 0.0)
 
 
+class TerminalDistribution(Protocol):
+    """Distribution of S_T used for PoP / EV / Kelly. Implementations: lognormal, smile."""
+
+    @property
+    def forward(self) -> float: ...
+
+    def cdf(self, x: float) -> float: ...
+    def expected_call(self, K: float) -> float: ...  # undiscounted E[(S_T-K)+]
+    def quantiles(self, n: int) -> NDArray[np.float64]: ...  # equal-probability S_T nodes
+
+
+@dataclass(frozen=True, slots=True)
+class LognormalTerminal:
+    S: float
+    T: float
+    sigma: float
+    mu: float
+    q: float = 0.0
+
+    @property
+    def forward(self) -> float:
+        return self.S * math.exp((self.mu - self.q) * max(self.T, _MIN_T))
+
+    def cdf(self, x: float) -> float:
+        return _lognormal_cdf(x, self.S, max(self.T, _MIN_T), self.sigma, self.mu, self.q)
+
+    def expected_call(self, K: float) -> float:
+        return _expected_intrinsic("call", K, self.S, self.T, self.sigma, self.mu, self.q)
+
+    def quantiles(self, n: int) -> NDArray[np.float64]:
+        T = max(self.T, _MIN_T)
+        m = math.log(self.S) + (self.mu - self.q - 0.5 * self.sigma**2) * T
+        return np.exp(m + self.sigma * math.sqrt(T) * _normal_quantiles(n))
+
+
+def expected_leg_payoff(dist: TerminalDistribution, kind: OptionKind, K: float) -> float:
+    call = dist.expected_call(K)
+    # Put-call parity holds for any distribution with mean == forward.
+    return call if kind == "call" else call - (dist.forward - K)
+
+
+def probability_of_profit_dist(legs: Sequence[Leg], dist: TerminalDistribution) -> float:
+    edges = [0.0, *breakevens(legs), math.inf]
+    prob = 0.0
+    for lo, hi in zip(edges, edges[1:]):
+        probe = (lo + hi) / 2 if math.isfinite(hi) else (lo * 1.5 + 1.0)
+        if float(profit_at_expiry(legs, [probe])[0]) > 0:
+            prob += dist.cdf(hi) - dist.cdf(lo)
+    return float(np.clip(prob, 0.0, 1.0))
+
+
+def expected_value_dist(legs: Sequence[Leg], dist: TerminalDistribution, r: float, T: float) -> float:
+    exp_payoff = sum(leg.qty * expected_leg_payoff(dist, leg.kind, leg.strike) for leg in legs)
+    return math.exp(-r * max(T, 0.0)) * exp_payoff - net_debit(legs)
+
+
+def conditional_win_loss_dist(
+    legs: Sequence[Leg], dist: TerminalDistribution, r: float, T: float, n: int = 4001
+) -> tuple[float, float]:
+    s_t = dist.quantiles(n)
+    pnl = payoff_at_expiry(legs, s_t) * math.exp(-r * max(T, 0.0)) - net_debit(legs)
+    wins, losses = pnl[pnl > 0], -pnl[pnl <= 0]
+    return (float(wins.mean()) if wins.size else 0.0, float(losses.mean()) if losses.size else 0.0)
+
+
 def analyze_strategy(
     legs: Sequence[Leg],
     S: float,
@@ -568,19 +633,29 @@ def analyze_strategy(
     implied_vol: float,
     forecast_vol: float,
     forecast_drift: float | None = None,
+    market_dist: TerminalDistribution | None = None,
+    forecast_dist: TerminalDistribution | None = None,
 ) -> RiskReward:
-    """One-stop risk/reward report for a multi-leg position."""
+    """
+    One-stop risk/reward report for a multi-leg position.
+
+    By default both distributions are lognormal (flat vol). Pass ``market_dist`` /
+    ``forecast_dist`` (e.g. :class:`quant.smile.SmileTerminal`) to make PoP, EV and the
+    Kelly inputs consistent with the volatility smile.
+    """
     mu = r if forecast_drift is None else forecast_drift
+    mkt = market_dist or LognormalTerminal(S, T, implied_vol, r, q)
+    fc = forecast_dist or LognormalTerminal(S, T, forecast_vol, mu, q)
     max_p, max_l = max_profit_and_loss(legs)
-    win, loss = conditional_win_loss(legs, S, T, r, forecast_vol, mu, q)
+    win, loss = conditional_win_loss_dist(legs, fc, r, T)
     return RiskReward(
         net_debit=net_debit(legs),
         max_profit=max_p,
         max_loss=max_l,
         breakevens=breakevens(legs),
-        pop_risk_neutral=probability_of_profit(legs, S, T, implied_vol, r, q),
-        pop_forecast=probability_of_profit(legs, S, T, forecast_vol, mu, q),
-        expected_value=expected_value(legs, S, T, r, forecast_vol, mu, q),
+        pop_risk_neutral=probability_of_profit_dist(legs, mkt),
+        pop_forecast=probability_of_profit_dist(legs, fc),
+        expected_value=expected_value_dist(legs, fc, r, T),
         expected_payoff_win=win,
         expected_payoff_loss=loss,
     )

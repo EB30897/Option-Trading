@@ -9,12 +9,11 @@ Manager (which can veto anything) to produce the day's trade plan.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
 
 from agents.risk import RiskManagerAgent
+from core import clock
 from config.settings import Settings
 from core.schemas import (
-    AccountState,
     AgentStatus,
     CandidateTrade,
     CommitteeState,
@@ -152,7 +151,7 @@ class ChiefOrchestratorAgent:
         breakers = self.risk.circuit_breakers(state.account, state.vix)
         tripped = [b for b in breakers if not b.passed]
         eligible = sorted((s for s in all_scored if s.eligible), key=lambda s: -s.composite)
-        plan = TradePlan(run_id=state.run_id, as_of=datetime.now(timezone.utc), mode=self.settings.mode,
+        plan = TradePlan(run_id=state.run_id, as_of=clock.now(), mode=self.settings.mode,
                          watchlist=state.watchlist, candidates_considered=len(all_scored),
                          entries=[], vetoed=[], rationale=rationale)
         if tripped:

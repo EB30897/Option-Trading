@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from agents.base import BaseAgent, lerp_score
+from core import clock
 from config.settings import Settings
 from core.schemas import (
     AgentMeta,
@@ -70,7 +71,7 @@ class FundamentalAnalystAgent(BaseAgent[FundamentalReport]):
         # Earnings-in-window uses the widest DTE the quant agent may select; the
         # risk agent re-checks against each candidate's exact expiry.
         window = self.settings.quant.dte_max
-        today = datetime.now(timezone.utc).date()
+        today = clock.today()
         in_window = bool(
             f.next_earnings_date and today <= f.next_earnings_date <= today + timedelta(days=window)
         )

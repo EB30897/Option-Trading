@@ -8,6 +8,7 @@ replayed or re-scored offline (``json_extract`` works on every payload column).
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
@@ -15,7 +16,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from core.schemas import CommitteeState, OrderRequest, OrderResult, TradePlan
+from core import clock
+from core.schemas import CatalystType, CommitteeState, OrderRequest, OrderResult, ScoredCandidate, TradePlan
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -42,6 +44,23 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE TABLE IF NOT EXISTS iv_history (
     ticker TEXT NOT NULL, day TEXT NOT NULL, atm_iv REAL NOT NULL, PRIMARY KEY (ticker, day)
+);
+CREATE TABLE IF NOT EXISTS outcomes (
+    candidate_id TEXT NOT NULL, source TEXT NOT NULL, ticker TEXT NOT NULL, as_of TEXT NOT NULL,
+    expiration TEXT NOT NULL, predicted_ev REAL, realized_pnl REAL, predicted_pop REAL, payload TEXT NOT NULL,
+    PRIMARY KEY (candidate_id, source)
+);
+CREATE TABLE IF NOT EXISTS llm_labels (
+    news_id TEXT PRIMARY KEY, catalyst TEXT NOT NULL, impact REAL NOT NULL, polarity REAL NOT NULL,
+    model TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, requests INTEGER NOT NULL, headlines INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_agent_outputs_run ON agent_outputs(run_id, agent);
 """
@@ -113,9 +132,68 @@ class AuditStore:
               req.model_dump_json() if req else None, res.model_dump_json(), _now())],
         )
 
+    # ---- LLM label cache + usage ledger (llm.claude.LabelCache protocol) -----------------
+
+    async def get_llm_labels(self, news_ids: list[str]) -> dict[str, tuple[CatalystType, float, float]]:
+        if not news_ids:
+            return {}
+        marks = ",".join("?" * len(news_ids))
+        rows = await self._query(f"SELECT news_id, catalyst, impact, polarity FROM llm_labels WHERE news_id IN ({marks})",
+                                 tuple(news_ids))
+        return {str(r[0]): (CatalystType(str(r[1])), float(str(r[2])), float(str(r[3]))) for r in rows}
+
+    async def put_llm_labels(self, labels: dict[str, tuple[CatalystType, float, float]], model: str) -> None:
+        await self._exec("INSERT OR REPLACE INTO llm_labels VALUES (?,?,?,?,?,?)",
+                         [(k, c.value, i, p, model, _now()) for k, (c, i, p) in labels.items()])
+
+    async def llm_usage_today(self) -> tuple[int, int, float]:
+        rows = await self._query("SELECT COALESCE(SUM(requests),0), COALESCE(SUM(headlines),0), "
+                                 "COALESCE(SUM(cost_usd),0) FROM llm_usage WHERE day = ?", (clock.today().isoformat(),))
+        r = rows[0]
+        return int(str(r[0])), int(str(r[1])), float(str(r[2]))
+
+    async def record_llm_usage(self, requests: int, headlines: int, input_tokens: int, output_tokens: int,
+                               cost_usd: float, model: str) -> None:
+        await self._exec("INSERT INTO llm_usage (day, requests, headlines, input_tokens, output_tokens, cost_usd, "
+                         "model, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                         [(clock.today().isoformat(), requests, headlines, input_tokens, output_tokens,
+                           round(cost_usd, 6), model, _now())])
+
+    async def record_event(self, kind: str, payload: dict[str, object]) -> None:
+        await self._exec("INSERT INTO events (kind, payload, created_at) VALUES (?,?,?)",
+                         [(kind, json.dumps(payload, default=str), _now())])
+
     async def latest_plan(self) -> TradePlan | None:
         rows = await self._query("SELECT plan FROM runs WHERE plan IS NOT NULL ORDER BY as_of DESC LIMIT 1", ())
         return TradePlan.model_validate_json(str(rows[0][0])) if rows else None
+
+    # ---- backtest replay ----------------------------------------------------------------
+
+    async def scored_for_replay(self, scope: str, before: date) -> list[tuple[ScoredCandidate, date]]:
+        """Scored candidates whose expiry is before ``before``. scope: all | approved | executed."""
+        base = ("SELECT s.payload, r.as_of FROM scored_candidates s JOIN runs r ON r.run_id = s.run_id "
+                "WHERE s.expiration < ?")
+        if scope == "approved":
+            base += (" AND EXISTS (SELECT 1 FROM risk_decisions d WHERE d.run_id = s.run_id "
+                     "AND d.candidate_id = s.candidate_id AND d.verdict = 'APPROVED')")
+        elif scope == "executed":
+            base += (" AND EXISTS (SELECT 1 FROM orders o WHERE o.run_id = s.run_id "
+                     "AND json_extract(o.request, '$.candidate_id') = s.candidate_id "
+                     "AND o.status IN ('filled', 'accepted'))")
+        elif scope != "all":
+            raise ValueError(f"unknown scope {scope!r}")
+        rows = await self._query(base + " ORDER BY r.as_of", (before.isoformat(),))
+        return [(ScoredCandidate.model_validate_json(str(p)), datetime.fromisoformat(str(a)).date())
+                for p, a in rows]
+
+    async def record_outcomes(self, outcomes: Sequence[BaseModel]) -> None:
+        rows = []
+        for o in outcomes:
+            d = o.model_dump(mode="json")
+            rows.append((d["candidate_id"], d["source"], d["ticker"], d["as_of"], d["expiration"],
+                         d["predicted_ev"], d["realized_pnl"], d["predicted_pop"], o.model_dump_json()))
+        if rows:
+            await self._exec("INSERT OR REPLACE INTO outcomes VALUES (?,?,?,?,?,?,?,?,?)", rows)
 
     # ---- IV history (IVHistoryStore protocol) ------------------------------------------
 
