@@ -121,9 +121,10 @@ async def run(settings: Settings) -> None:
 
     # ---- Broker (read-only: account balances) --------------------------------------
     if p.broker != "paper":
-        from execution.base import PositionLedger
+        from execution.base import Broker, PositionLedger
 
         ledger = PositionLedger(ROOT / "data" / "check_setup_ledger.json", 0.0)
+        broker: Broker
         try:
             if p.broker == "tradier_sandbox":
                 from execution.remote import TradierSandboxBroker
