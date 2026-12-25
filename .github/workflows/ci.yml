@@ -39,6 +39,8 @@ jobs:
     name: live data sources (FRED, SEC EDGAR)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    env:
+      HAS_SEC_UA: ${{ secrets.SEC_USER_AGENT != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,9 +49,15 @@ jobs:
           cache: pip
       - name: Install
         run: pip install -r requirements.txt pytest
+      - name: Warn if the SEC identity secret is missing
+        if: env.HAS_SEC_UA != 'true'
+        run: >-
+          echo "::warning title=SEC_USER_AGENT not set::EDGAR tests ran with the default identity.
+          Add a repository secret named SEC_USER_AGENT ('Your Name you@example.com') to verify your own."
       - name: Live integration tests
         env:
           RUN_NETWORK_TESTS: "1"
-          REQUIRE_SEC_USER_AGENT: "1"  # fail loudly until the repository secret is configured
+          # Verify the secret whenever it is configured; without it, run the other live tests and warn above.
+          REQUIRE_SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT != '' && '1' || '0' }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -m pytest -q -p no:cacheprovider -m network

@@ -332,7 +332,8 @@ def log_returns(closes: Sequence[float] | NDArray[np.float64]) -> NDArray[np.flo
     c = np.asarray(closes, dtype=float)
     if c.size < 2 or np.any(c <= 0):
         raise ValueError("need >= 2 strictly positive closes")
-    return np.diff(np.log(c))
+    out: NDArray[np.float64] = np.diff(np.log(c))
+    return out
 
 
 def historical_volatility(
