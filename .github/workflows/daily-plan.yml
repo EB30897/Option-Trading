@@ -1,11 +1,10 @@
 name: Daily plan
 
-# Runs the committee once per weekday after the US close and publishes the result
+# Manual only. It was paused on 2026-12-25 because the committee still runs on simulated prices;
+# paper-record.yml is the daily job on real prices. Runs the committee and publishes the result
 # privately: a summary on the workflow run page, plus the full HTML report as a
 # downloadable artifact. Only people with access to this (private) repo can see either.
 on:
-  schedule:
-    - cron: "41 21 * * 1-5"  # 21:41 UTC, after the 16:00 ET close
   workflow_dispatch:
 
 permissions:

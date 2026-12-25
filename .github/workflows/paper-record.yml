@@ -1,0 +1,61 @@
+name: Paper record
+
+# Simulated trades on real prices, once per US trading day. It has no broker connection.
+# The record is committed to the "paper-record" branch, so every day's state stays in git history.
+on:
+  schedule:
+    - cron: "17 2 * * 2-6"  # 02:17 UTC, after the day's official prices are out, before the next open
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-record
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+      BRANCH: paper-record
+    steps:
+      - name: Explain what is missing
+        if: env.TIINGO_API_KEY == ''
+        run: >-
+          echo "::warning title=Paper record not started::Add a repository secret named TIINGO_API_KEY
+          (free key from tiingo.com). Nothing was recorded."
+      - uses: actions/checkout@v7
+        if: env.TIINGO_API_KEY != ''
+      - uses: actions/setup-python@v7
+        if: env.TIINGO_API_KEY != ''
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        if: env.TIINGO_API_KEY != ''
+        run: pip install -r requirements.txt
+      - name: Update the record
+        if: env.TIINGO_API_KEY != ''
+        shell: bash  # turns on pipefail, so a failed update fails the job
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Only "no such branch" (exit 2) may start a new record; any other failure must stop here.
+          code=0; git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch --depth 1 origin "$BRANCH"
+            git worktree add -B "$BRANCH" ../record FETCH_HEAD
+          elif [ "$code" = 2 ]; then
+            git worktree add --orphan -b "$BRANCH" ../record
+          else
+            exit "$code"
+          fi
+          python -m equity.paper_record --record ../record/paper_record.json --html ../record/index.html | tee summary.txt
+          { echo '```'; cat summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cd ../record
+          git add paper_record.json index.html
+          git diff --cached --quiet || git commit -q -m "Paper record $(date -u +%F)"
+          git push origin "$BRANCH"

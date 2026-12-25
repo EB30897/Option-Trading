@@ -35,6 +35,22 @@ stocks:
     limit_buffer_pct: 0.002
     vix_halt_level: 35           # no new buys when VIX is above this (null disables)
 
+# ---- Forward paper record (equity/paper_record.py): simulated trades on real prices ------
+paper_record:
+  provider: tiingo             # free account: https://www.tiingo.com (key in TIINGO_API_KEY)
+  api_key_env: TIINGO_API_KEY
+  benchmark: SPY               # an S&P 500 index fund
+  slippage_bps: 5              # 0.05% worse than the quoted price on every trade
+  fx_bps: 25                   # 0.25% AUD/USD conversion per trade; check your broker's rate
+  # Decided BEFORE the test starts. It passes only if, after at least min_days trading days and
+  # min_trades closed trades, it is ahead of the index fund after costs with no deeper drop.
+  min_days: 126
+  min_trades: 30
+  # 40 large companies, spread over all sectors and fixed in advance (fits the free data limits).
+  universe: [AAPL, MSFT, NVDA, AVGO, ORCL, CRM, GOOGL, META, NFLX, DIS, AMZN, TSLA, HD, MCD, NKE,
+             WMT, COST, PG, KO, PM, JPM, BAC, V, GS, SPGI, LLY, UNH, JNJ, ABBV, TMO,
+             XOM, CVX, CAT, GE, HON, UNP, LIN, NEE, DUK, PLD]
+
 watchlist:             # liquid S&P 100 / Nasdaq-100 leaders
   - AAPL
   - MSFT

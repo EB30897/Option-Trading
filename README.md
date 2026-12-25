@@ -463,10 +463,10 @@ audit trail. EDGAR asks automated clients to identify themselves: set
   trades with legs, sizing, stops, targets and EV, what each agent saw per ticker, 8-K flags, vetoes
   and committee notes. It works in light and dark mode and on phones, and loads nothing external.
   `--markdown summary.md` writes a short summary.
-* **Daily plan workflow** (`.github/workflows/daily-plan.yml`): every weekday at 21:41 UTC (after
-  the US close), GitHub Actions runs the committee in plan-only mode. It puts the summary on the run's
-  page and attaches the full HTML report as a `daily-plan` artifact, kept 30 days. Open the repo's
-  **Actions** tab, choose **Daily plan**, then the latest run. Use **Run workflow** to trigger one now.
+* **Daily plan workflow** (`.github/workflows/daily-plan.yml`): manual only since 2026-12-25, because
+  the committee still runs on simulated prices. The daily job on real prices is the paper record
+  (section 19). To run the plan: **Actions** tab, **Daily plan**, **Run workflow**. The summary appears
+  on the run's page, with the full HTML report attached for 30 days.
 * It stays private: only people with access to this repo can see the runs. GitHub Pages is not
   used, because on private repos it either isn't available or publishes publicly.
 * Add `TRADIER_API_KEY` / `FINNHUB_API_KEY` as repository secrets and switch `providers` in
@@ -489,8 +489,8 @@ falls back to checking positions every `live.monitor_every_s` seconds.
 
 ## 17. Known limitations / next steps
 
-* **Stock mode has no demonstrated edge.** On real S&P 500 history it lagged buy & hold in
-  every rule variant tried (section 18).
+* **Stock mode has no demonstrated edge.** It lagged buy & hold on two real indices. On real S&P 500
+  stocks (2014-2018) it was ahead, but by an amount luck could explain (section 19).
 
 * **Calibration needs real data.** The harnesses exist, but the only results so far are on the
   synthetic market (see below). Run `walkforward` on real history and `replay` on your own
@@ -592,3 +592,57 @@ Limits of this backtest:
 * All four variants were tried on the same data.
 
 **Treat stock mode as a disciplined screener and risk-control layer, not a proven alpha source.**
+
+---
+
+## 19. Simulator and paper record
+
+Both are paper only: neither can reach a broker. They share one day-by-day engine
+(`equity/engine.py`), so the live test and the historical test follow identical rules.
+
+```bash
+python -m equity.simulator --both --html data/simulation.html
+```
+
+```bash
+python -m equity.paper_record --html data/paper.html
+```
+
+### Simulator (`equity/simulator.py`)
+
+It compares the method with holding everything, with a "lazy mix" (same average amount invested, rest
+in cash), and with random stock picks under the same exits. It also checks sensitivity to the start day
+and to costs, and resamples the period to show a range of outcomes. Results with the default rules,
+$1 per order and 0.05% slippage:
+
+| Test (real prices) | The method | Holding | Lazy mix | Worst drop: method / holding |
+|---|---|---|---|---|
+| S&P 500 stocks, Feb 2014 to Feb 2018 | +13.4%/yr | +9.7%/yr | +8.7%/yr | -8.6% / -17.4% |
+| Nasdaq Composite, Feb 1972 to Dec 2026 | +2.8%/yr | +10.2%/yr | +3.7%/yr | -14.6% / -77.9% |
+
+* **The stock result is encouraging, not proof.** Its t-statistic is 0.6 (about 2 is the usual minimum).
+  Starting on 15 other days moved the yearly lead between -0.8 and +6.0 points.
+* **Currency conversion can erase it.** At 0.25% on every buy and sell the +13.4% becomes +9.6%.
+* **The picks did better than random ones** (+4.8% a year in the middle random run), while random picks
+  lagged holding. That suggests the ranking helps and the frequent exits cost money.
+* **As a market-timing rule it fails**: on an index it trailed even the lazy mix.
+* Data limits: 131 of the 636 stocks that were index members are missing from the free dataset, the
+  four years had no major crash, and dividends are excluded. Data cleaning is listed in
+  `equity/real_data.py`.
+* The older `equity.backtest` used to queue signals in ticker order instead of best score first. That is
+  fixed; the single-index results in section 18 were not affected.
+
+### Paper record (`equity/paper_record.py`)
+
+Simulated trades on real daily prices for 40 large US stocks, against the SPY index fund with dividends
+reinvested. Rules, costs, stock list and pass mark are **frozen when the record starts**.
+
+* **Pass mark:** after at least 126 trading days and 30 closed trades, ahead of SPY after costs
+  (including 0.25% currency conversion per trade) with no deeper worst drop. Six months is short, so a
+  pass means "keep testing".
+* Prices come from Tiingo (free account). Put the key in `.env` as `TIINGO_API_KEY`, and add it as a
+  repository secret with the same name for the daily job.
+* `.github/workflows/paper-record.yml` updates it on weekdays' closes (runs 02:17 UTC, Tuesday to Saturday)
+  and commits the result to the `paper-record` branch. Missed days are caught up. If a held stock's price
+  is missing, nothing is recorded until it arrives.
+* It tests the price rules only: the fundamentals, news and SEC-filing agents are not part of the record.

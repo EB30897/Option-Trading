@@ -301,10 +301,24 @@ class StocksCfg(_Cfg):
     starting_cash: float = 10_000.0  # paper account size
 
 
+class PaperRecordCfg(_Cfg):
+    """The forward paper test. The rules are frozen into the record when it starts."""
+
+    provider: Literal["tiingo"] = "tiingo"
+    api_key_env: str = "TIINGO_API_KEY"
+    benchmark: str = "SPY"
+    slippage_bps: float = 5.0
+    fx_bps: float = 25.0  # AUD <-> USD conversion charged on every buy and sell
+    min_days: int = 126  # about six months of trading days
+    min_trades: int = 30
+    universe: list[str] = []
+
+
 class Settings(_Cfg):
     mode: Literal["paper", "live"] = "paper"
     asset_class: Literal["stocks", "options"] = "stocks"
     stocks: StocksCfg = StocksCfg()
+    paper_record: PaperRecordCfg = PaperRecordCfg()
     watchlist: list[str]
     risk_free_rate: float = 0.04
     vix_symbol: str = "VIX"

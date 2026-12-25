@@ -1,14 +1,8 @@
 """
 Walk-forward backtest of the stock strategy's price rules, without look-ahead.
 
-Each day t:
-  1. Open positions are checked against day t's bar: a gap below the stop exits at the
-     open; otherwise a low through the stop exits at the stop; a high through the target
-     exits at the target (the stop is assumed first if both are touched: conservative).
-     Then the trailing stop ratchets up from the close, and the time stop applies.
-  2. Signals are computed from bars up to and including day t's close.
-  3. New buys fill at day t+1's OPEN with the same sizing rules as live (1% risk,
-     20% position cap, cash only), plus commission.
+The day-by-day rules live in ``equity.engine`` (signals at the close, fills at the next open,
+exits checked against each day's bar). For many stocks, costs and odds, see ``equity.simulator``.
 
 Only the price-based parts of the committee are tested (trend and volatility factors):
 there is no point-in-time history of fundamentals or news. Results are compared with
@@ -25,30 +19,16 @@ import asyncio
 import json
 import math
 import sys
-from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 
 from config.settings import Settings, load_settings
-from core.equity_schemas import StockPosition
 from core.schemas import Bar
-from equity.exits import ratchet
-from quant.equity_signals import OHLC, compute_signals, position_size, trade_levels, trend_score, volatility_score
-
-
-@dataclass
-class Trade:
-    ticker: str
-    entry_day: date
-    entry: float
-    exit_day: date
-    exit: float
-    shares: int
-    reason: str
-    pnl: float  # net of commissions
-    r_multiple: float  # pnl / initial risk
+from equity.engine import Costs, Engine, Trade
+from equity.signal_table import build_signals
 
 
 @dataclass
@@ -85,113 +65,37 @@ def _stats(curve: np.ndarray, days: int) -> tuple[float, float, float, float]:
 
 
 def run_backtest(bars: dict[str, list[Bar]], settings: Settings, warmup: int | None = None) -> BacktestResult:
-    cfg, r = settings.stocks, settings.stocks.risk
-    sig_cfg = cfg.signals
-    warmup = warmup or max(sig_cfg.slow_ma, sig_cfg.momentum_lookback + 1) + 1
+    """Run the engine over the days all tickers share, against equal-weight buy & hold of the same tickers."""
+    cfg = settings.stocks
+    warmup = warmup or max(cfg.signals.slow_ma, cfg.signals.momentum_lookback + 1) + 1
     tickers = sorted(bars)
-    days = sorted(set.intersection(*(set(b.day for b in bars[t]) for t in tickers)))
-    by_day = {t: {b.day: b for b in bars[t]} for t in tickers}
-    idx = {t: {b.day: i for i, b in enumerate(sorted(bars[t], key=lambda x: x.day))} for t in tickers}
-    series = {t: sorted(bars[t], key=lambda x: x.day) for t in tickers}
+    series = {t: sorted(bars[t], key=lambda b: b.day) for t in tickers}
+    by_day = {t: {b.day: b for b in series[t]} for t in tickers}
+    days = sorted(set.intersection(*(set(by_day[t]) for t in tickers)))
     if len(days) <= warmup + 2:
         raise ValueError(f"need more than {warmup + 2} common trading days, have {len(days)}")
+    live = days[warmup:]
+    signals = build_signals(series, cfg, since=live[0])
+    eng = Engine(cfg, Costs(commission=cfg.risk.commission_per_order, slippage_bps=0.0))
+    for d in live:
+        eng.step(d, {t: by_day[t][d] for t in tickers}, signals.get(d, []))
 
-    cash = cfg.starting_cash
-    positions: dict[str, tuple[StockPosition, float]] = {}  # ticker -> (position, initial risk per share)
-    pending: list[tuple[str, float, float, float | None, float]] = []  # (ticker, risk_pct, ref, target_r, atr)
-    trades: list[Trade] = []
-    curve: list[tuple[str, float]] = []
-    invested: list[float] = []
-
-    def equity_at(d: date) -> float:
-        return cash + sum(p.shares * by_day[t][d].close for t, (p, _) in positions.items())
-
-    for k, d in enumerate(days[warmup:], start=warmup):
-        # 1. fill yesterday's signals at today's open
-        for t, risk_pct, _ref, target_r, a in pending:
-            if t in positions or len(positions) >= r.max_positions:
-                continue
-            o = by_day[t][d].open
-            try:
-                stop, target = trade_levels(o, a, r.stop_atr_multiple, target_r)
-            except ValueError:
-                continue
-            eq = equity_at(d)
-            shares, _ = position_size(eq, cash, o, stop, risk_pct, r.max_position_pct, r.cash_reserve_pct,
-                                      r.commission_per_order)
-            if shares < 1:
-                continue
-            cash -= shares * o + r.commission_per_order
-            pos = StockPosition(ticker=t, shares=shares, entry_price=o, entry_fees=r.commission_per_order, stop=stop,
-                                target=target, highest_close=o, atr_at_entry=a,
-                                opened_at=datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc))
-            positions[t] = (pos, o - stop)
-        pending = []
-
-        # 2. exits on today's bar
-        for t in list(positions):
-            pos, risk0 = positions[t]
-            b = by_day[t][d]
-            px, why = None, None
-            if b.open <= pos.stop:
-                px, why = b.open, "gap through stop"
-            elif b.low <= pos.stop:
-                px, why = pos.stop, "stop"
-            elif pos.target is not None and b.open >= pos.target:
-                px, why = b.open, "gap through target"
-            elif pos.target is not None and b.high >= pos.target:
-                px, why = pos.target, "target"
-            elif (d - pos.opened_at.date()).days >= r.max_hold_days:
-                px, why = b.close, "time stop"
-            if px is not None:
-                cash += px * pos.shares - r.commission_per_order
-                pnl = (px - pos.entry_price) * pos.shares - pos.entry_fees - r.commission_per_order
-                trades.append(Trade(t, pos.opened_at.date(), pos.entry_price, d, px, pos.shares, why or "",
-                                    round(pnl, 2), round(pnl / (risk0 * pos.shares), 3) if risk0 > 0 else 0.0))
-                del positions[t]
-            else:
-                ratchet(pos, b.close, r)
-
-        # 3. today's signals -> tomorrow's orders (price factors only)
-        if k + 1 < len(days):
-            for t in tickers:
-                if t in positions:
-                    continue
-                i = idx[t][d]
-                hist = series[t][max(0, i - 299):i + 1]
-                try:
-                    s = compute_signals(OHLC.from_bars(hist), sig_cfg)
-                except ValueError:
-                    continue
-                if (cfg.require_uptrend and not s.uptrend) or s.momentum_12_1 <= cfg.min_momentum:
-                    continue
-                w = cfg.weights
-                wt = w.get("trend", 0) + w.get("volatility", 0)
-                comp = (trend_score(s) * w.get("trend", 0) + volatility_score(s) * w.get("volatility", 0)) / (wt or 1)
-                if comp >= cfg.min_composite:
-                    pending.append((t, r.risk_per_trade_pct, s.close, r.take_profit_r, s.atr))
-            pending.sort(key=lambda x: -x[1])
-            pending = pending[: r.max_trades_per_day]
-
-        eq = equity_at(d)
-        curve.append((d.isoformat(), round(eq, 2)))
-        invested.append(1 - cash / eq if eq > 0 else 0.0)
-
-    eq_arr = np.array([v for _, v in curve])
+    st = eng.state
+    eq_arr = np.array([v for _, v in st.curve])
     total, cagr, sharpe, mdd = _stats(eq_arr, len(eq_arr))
-    start, end = days[warmup], days[-1]
-    bench = np.mean([np.array([by_day[t][d].close for d in days[warmup:]]) / by_day[t][start].close for t in tickers],
+    bench = np.mean([np.array([by_day[t][d].close for d in live]) / by_day[t][live[0]].close for t in tickers],
                     axis=0) * cfg.starting_cash
     b_total, b_cagr, b_sharpe, b_mdd = _stats(bench, len(bench))
-    wins = [tr for tr in trades if tr.pnl > 0]
+    trades = st.trades
     return BacktestResult(
-        start=start, end=end, tickers=tickers, final_equity=round(float(eq_arr[-1]), 2), total_return=round(total, 4),
-        cagr=round(cagr, 4), sharpe=round(sharpe, 2), max_drawdown=round(mdd, 4),
-        exposure=round(float(np.mean(invested)), 3), n_trades=len(trades),
-        win_rate=round(len(wins) / len(trades), 3) if trades else 0.0,
-        avg_r=round(float(np.mean([tr.r_multiple for tr in trades])), 3) if trades else 0.0,
+        start=live[0], end=live[-1], tickers=tickers, final_equity=round(float(eq_arr[-1]), 2),
+        total_return=round(total, 4), cagr=round(cagr, 4), sharpe=round(sharpe, 2), max_drawdown=round(mdd, 4),
+        exposure=round(float(np.mean(st.invested)), 3), n_trades=len(trades),
+        win_rate=round(sum(t.pnl > 0 for t in trades) / len(trades), 3) if trades else 0.0,
+        avg_r=round(float(np.mean([t.r_multiple for t in trades])), 3) if trades else 0.0,
         benchmark_return=round(b_total, 4), benchmark_cagr=round(b_cagr, 4), benchmark_max_drawdown=round(b_mdd, 4),
-        benchmark_sharpe=round(b_sharpe, 2), trades=trades, equity_curve=curve,
+        benchmark_sharpe=round(b_sharpe, 2), trades=trades,
+        equity_curve=[(d.isoformat(), v) for d, v in st.curve],
     )
 
 
@@ -296,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(format_result(res, label))
     if args.json:
-        args.json.write_text(json.dumps(asdict(res), indent=2, default=str))
+        payload = {**vars(res), "trades": [t.model_dump(mode="json") for t in res.trades]}
+        args.json.write_text(json.dumps(payload, indent=2, default=str))
     return 0
 
 
