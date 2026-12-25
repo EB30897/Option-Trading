@@ -1,0 +1,139 @@
+{
+ "version": 1,
+ "started": "2026-12-24",
+ "rules": {
+  "signals": {
+   "fast_ma": 50,
+   "slow_ma": 200,
+   "momentum_lookback": 252,
+   "momentum_skip": 21,
+   "atr_period": 14
+  },
+  "require_uptrend": true,
+  "min_momentum": 0.0,
+  "weights": {
+   "fundamental": 0.2,
+   "sentiment": 0.2,
+   "trend": 0.45,
+   "volatility": 0.15
+  },
+  "min_composite": 0.1,
+  "risk": {
+   "risk_per_trade_pct": 0.01,
+   "max_position_pct": 0.2,
+   "cash_reserve_pct": 0.05,
+   "max_positions": 8,
+   "max_trades_per_day": 3,
+   "stop_atr_multiple": 2.5,
+   "take_profit_r": 3.0,
+   "trailing_atr_multiple": 3.0,
+   "max_hold_days": 60,
+   "avoid_earnings_days": 5,
+   "commission_per_order": 1.0,
+   "limit_buffer_pct": 0.002,
+   "vix_halt_level": 35.0
+  },
+  "starting_cash": 10000.0
+ },
+ "test": {
+  "provider": "tiingo",
+  "api_key_env": "TIINGO_API_KEY",
+  "benchmark": "SPY",
+  "slippage_bps": 5.0,
+  "fx_bps": 25.0,
+  "min_days": 126,
+  "min_trades": 30,
+  "universe": [
+   "AAPL",
+   "MSFT",
+   "NVDA",
+   "AVGO",
+   "ORCL",
+   "CRM",
+   "GOOGL",
+   "META",
+   "NFLX",
+   "DIS",
+   "AMZN",
+   "TSLA",
+   "HD",
+   "MCD",
+   "NKE",
+   "WMT",
+   "COST",
+   "PG",
+   "KO",
+   "PM",
+   "JPM",
+   "BAC",
+   "V",
+   "GS",
+   "SPGI",
+   "LLY",
+   "UNH",
+   "JNJ",
+   "ABBV",
+   "TMO",
+   "XOM",
+   "CVX",
+   "CAT",
+   "GE",
+   "HON",
+   "UNP",
+   "LIN",
+   "NEE",
+   "DUK",
+   "PLD"
+  ]
+ },
+ "costs": {
+  "commission": 1.0,
+  "slippage_bps": 5.0,
+  "fx_bps": 25.0
+ },
+ "state": {
+  "cash": 10000.0,
+  "last_day": "2026-12-24",
+  "holdings": {},
+  "pending": [
+   {
+    "ticker": "PG",
+    "score": 0.967381,
+    "atr": 2.537864644262062
+   },
+   {
+    "ticker": "ABBV",
+    "score": 0.93503,
+    "atr": 6.093049008875676
+   },
+   {
+    "ticker": "KO",
+    "score": 0.920576,
+    "atr": 1.45412318829065
+   }
+  ],
+  "trades": [],
+  "curve": [
+   [
+    "2026-12-24",
+    10000.0
+   ]
+  ],
+  "invested": [
+   0.0
+  ]
+ },
+ "benchmark": {
+  "ticker": "SPY",
+  "units": 13.467561057825943,
+  "last": 740.23,
+  "curve": [
+   [
+    "2026-12-24",
+    9969.09
+   ]
+  ]
+ },
+ "updated_at": "2026-12-25T11:48:17.331069Z",
+ "problems": []
+}

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Paper Trading Record</title><style>
+/* Dense trading-desk report: summary tiles first, then trades, then per-agent detail. */
+:root{--bg:#f5f6f7;--card:#fff;--ink:#1b1e21;--muted:#636b73;--line:#e1e4e7;--accent:#2f5d8a;
+--good:#1f7a4d;--warn:#9a5d00;--bad:#b3261e;--chip:#eceef0}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131517;--card:#1c1f22;--ink:#e8eaec;--muted:#9aa1a8;--line:#2e3338;--accent:#7fb0e0;--good:#5cc18f;--warn:#e0a446;--bad:#f07a70;--chip:#262a2e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#131517;--card:#1c1f22;--ink:#e8eaec;--muted:#9aa1a8;--line:#2e3338;--accent:#7fb0e0;--good:#5cc18f;--warn:#e0a446;--bad:#f07a70;--chip:#262a2e;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1080px;margin:0 auto;padding-block:24px 48px;
+padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1,h2,h3{text-wrap:balance}.kpi,.card,.grid div{min-width:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 10px}h3{font-size:16px;margin:0}
+.sub{color:var(--muted);font-size:13px}
+.banner{border:1px solid var(--warn);color:var(--warn);background:var(--card);border-radius:8px;padding:10px 12px;
+margin:14px 0;font-size:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:14px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.kpi b{display:block;font-size:19px;font-variant-numeric:tabular-nums}.kpi span{color:var(--muted);font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+.head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;justify-content:space-between}
+.chip{display:inline-block;background:var(--chip);border-radius:999px;padding:1px 9px;font-size:12px;margin:2px 4px 2px 0}
+.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:6px 16px;margin:10px 0}
+.grid div span{display:block;color:var(--muted);font-size:12px}
+.grid div b{font-variant-numeric:tabular-nums;font-weight:600}
+ul{margin:6px 0;padding-left:18px}li{margin:2px 0}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600;white-space:nowrap}td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+code{font-size:12px}footer{color:var(--muted);font-size:12px;margin-top:32px}
+
+:root{--s1:#257de0;--s2:#f47230;--s3:#7a828a}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--s1:#338ced;--s2:#e76624;--s3:#9aa1a8}}
+:root[data-theme="dark"]{--s1:#338ced;--s2:#e76624;--s3:#9aa1a8}
+.verdict{font-size:17px;line-height:1.45;margin:0 0 10px;max-width:70ch}
+.chart{position:relative;margin:6px 0 10px}.chart svg{display:block;width:100%;height:auto;touch-action:pan-y}
+.chart text{fill:var(--muted);font-size:12px}.chart .gridline{stroke:var(--line)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px}
+.legend i,.tip i{display:inline-block;width:16px;height:2px;margin-right:6px;vertical-align:middle}
+.tip{position:absolute;top:0;pointer-events:none;background:var(--card);border:1px solid var(--line);
+border-radius:6px;padding:6px 9px;font-size:12px;white-space:nowrap;display:none}
+.tip b{font-variant-numeric:tabular-nums;margin-right:6px}
+td.num,th.num{text-align:right}
+@media (max-width:560px){.chart text{font-size:20px}}
+</style></head>
+<body><main>
+<h1>Paper trading record</h1>
+<div class="sub">Simulated trades on real prices. Started 24 December 2026, updated to the close of
+24 December 2026. No real money, no broker connected.</div>
+<div class="kpis"><div class="kpi"><b class="">$10,000</b><span>Paper account</span></div><div class="kpi"><b class="">+0.0%</b><span>Its return</span></div>
+<div class="kpi"><b class="">-0.3%</b><span>SPY index fund</span></div><div class="kpi"><b class="">$10,000</b><span>Cash</span></div>
+<div class="kpi"><b class="">Too early to judge</b><span>Pass mark</span></div></div>
+<h2>Against an index fund</h2><div class="card"><p class="sub">The chart appears after the second trading day.</p></div>
+<h2>Orders for the next open</h2><div class="card"><ul><li class="">Buy PG (score +0.97)</li><li class="">Buy ABBV (score +0.94)</li><li class="">Buy KO (score +0.92)</li></ul><p class="sub">Simulated at the next opening price, best score
+first, if there is room and cash.</p></div>
+<h2>Holding now</h2><div class="card"><p class="sub">None.</p></div>
+<h2>The pass mark, set before the test began</h2><div class="card scroll"><table><tr><td>Long enough</td><td>0 of 126 trading days, 0 of 30 closed trades</td><td class=''>Not yet</td></tr><tr><td>Ahead of the index fund after costs</td><td>+0.0% against -0.3%</td><td class=''>Not yet</td></tr><tr><td>No deeper drop than the fund</td><td>0.0% against -0.3%</td><td class=''>Not yet</td></tr></table>
+<p class="sub">Six months is short. A pass is a reason to keep testing, not proof.</p></div>
+<h2>Closed trades</h2><div class="card"><p class="sub">None yet.</p></div>
+<footer>The rules, stock list and costs were frozen on 24 December 2026: $1 per order,
+0.05% slippage and 0.25% currency conversion on every trade. Dividends are
+included, tax is not. Prices: Tiingo. Not investment advice.</footer></main><script>
+document.querySelectorAll('.chart').forEach(function(box){
+  var d=JSON.parse(box.querySelector('script').textContent),svg=box.querySelector('svg'),tip=box.querySelector('.tip'),
+      line=svg.querySelector('.cross'),i=d.dates.length-1;
+  function show(k){
+    i=Math.max(0,Math.min(d.dates.length-1,k));
+    var x=d.x0+(d.x1-d.x0)*i/Math.max(1,d.dates.length-1);
+    line.setAttribute('x1',x);line.setAttribute('x2',x);line.style.display='';
+    tip.textContent='';
+    var h=document.createElement('div');h.textContent=d.dates[i];tip.appendChild(h);
+    d.series.forEach(function(s){
+      var r=document.createElement('div'),key=document.createElement('i'),b=document.createElement('b');
+      key.style.background=s.color;b.textContent='$'+Math.round(s.values[i]).toLocaleString('en-US');
+      r.appendChild(key);r.appendChild(b);r.appendChild(document.createTextNode(s.name));tip.appendChild(r);
+    });
+    tip.style.display='block';
+    var px=x/d.w*svg.clientWidth,w=tip.offsetWidth;
+    tip.style.left=Math.max(0,Math.min(svg.clientWidth-w,px>svg.clientWidth/2?px-w-10:px+10))+'px';
+  }
+  function hide(){tip.style.display='none';line.style.display='none';}
+  svg.addEventListener('pointermove',function(e){
+    var r=svg.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*d.w;
+    show(Math.round((x-d.x0)/(d.x1-d.x0)*(d.dates.length-1)));
+  });
+  svg.addEventListener('pointerleave',hide);svg.addEventListener('blur',hide);
+  svg.addEventListener('focus',function(){show(i);});
+  svg.addEventListener('keydown',function(e){
+    var step=Math.max(1,Math.round(d.dates.length/50));
+    if(e.key==='ArrowLeft'){show(i-step);e.preventDefault();}
+    if(e.key==='ArrowRight'){show(i+step);e.preventDefault();}
+  });
+});
+</script></body></html>
