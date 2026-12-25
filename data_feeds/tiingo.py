@@ -8,7 +8,8 @@ be credited exactly as a real one would. Symbols use a dash for share classes (B
 from __future__ import annotations
 
 import os
-from datetime import date
+from collections.abc import Sequence
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -24,6 +25,30 @@ class EodBar(BaseModel):
     volume: float = 0.0
     dividend: float = 0.0  # cash per share, on the ex-date
     split: float = 1.0  # 4.0 = each share became four, before this day's open
+
+
+class LiveQuote(BaseModel):
+    """Latest price on the IEX exchange: real time, but one exchange, so not every trade."""
+
+    ticker: str
+    last: float
+    prev_close: float
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    at: datetime
+
+
+def parse_iex(rows: list[dict[str, Any]]) -> dict[str, LiveQuote]:
+    out = {}
+    for r in rows:
+        last = r.get("tngoLast") or r.get("last")
+        if last and r.get("prevClose") and r.get("timestamp"):
+            q = LiveQuote(ticker=str(r["ticker"]).upper().replace("-", "."), last=last, prev_close=r["prevClose"],
+                          open=r.get("open") or None, high=r.get("high") or None, low=r.get("low") or None,
+                          at=r["timestamp"])
+            out[q.ticker] = q
+    return out
 
 
 def parse_eod(rows: list[dict[str, Any]]) -> list[EodBar]:
@@ -45,9 +70,8 @@ class TiingoEod:
         self._client = httpx.AsyncClient(base_url=base_url, headers={"Authorization": f"Token {key}"}, timeout=30,
                                          transport=transport)
 
-    async def history(self, ticker: str, start: date) -> list[EodBar]:
-        r = await self._client.get(f"/tiingo/daily/{ticker.replace('.', '-')}/prices",
-                                   params={"startDate": start.isoformat(), "format": "json"})
+    async def _rows(self, path: str, params: dict[str, str], what: str) -> list[dict[str, Any]]:
+        r = await self._client.get(path, params=params)
         if r.status_code in (401, 403):
             raise RuntimeError("Tiingo refused the API key: check TIINGO_API_KEY")
         if r.status_code == 429:
@@ -55,8 +79,16 @@ class TiingoEod:
         r.raise_for_status()
         data = r.json()
         if not isinstance(data, list):
-            raise RuntimeError(f"unexpected Tiingo answer for {ticker}: {str(data)[:120]}")
-        return parse_eod(data)
+            raise RuntimeError(f"unexpected Tiingo answer for {what}: {str(data)[:120]}")
+        return data
+
+    async def history(self, ticker: str, start: date) -> list[EodBar]:
+        return parse_eod(await self._rows(f"/tiingo/daily/{ticker.replace('.', '-')}/prices",
+                                          {"startDate": start.isoformat(), "format": "json"}, ticker))
+
+    async def live(self, tickers: Sequence[str]) -> dict[str, LiveQuote]:
+        """Every ticker in one request."""
+        return parse_iex(await self._rows("/iex/", {"tickers": ",".join(t.replace(".", "-") for t in tickers)}, "live prices"))
 
     async def aclose(self) -> None:
         await self._client.aclose()

@@ -646,3 +646,21 @@ reinvested. Rules, costs, stock list and pass mark are **frozen when the record 
   and commits the result to the `paper-record` branch. Missed days are caught up. If a held stock's price
   is missing, nothing is recorded until it arrives.
 * It tests the price rules only: the fundamentals, news and SEC-filing agents are not part of the record.
+
+### Live monitor (`equity/live.py`)
+
+```bash
+python -m equity.live
+```
+
+Opens `http://localhost:8765` and keeps running. In US market hours it checks real prices every two
+minutes (the page redraws every 10 seconds) and shows the paper account, SPY, the room above each stop,
+and a log of stops and targets touched. When the market is closed it waits, then carries on the next day.
+
+* It runs while your computer is on and awake, and only that computer can open the page. If it stops,
+  nothing is lost: the record itself is updated from daily prices.
+* It uses the official record on GitHub's `paper-record` branch if there is one, otherwise it keeps one in
+  `data/paper_record.json`.
+* It watches only. Decisions stay once a day after the close, because those are the rules that were tested.
+* Prices come from one exchange (IEX), so a high or low can differ slightly from the official daily bar.
+  The record always uses the official bar.
